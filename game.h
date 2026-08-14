@@ -26,15 +26,20 @@ enum class Map_Type{
     Empty,
     Marks,
     Ban,
+    history
+};
+enum class GameMode{
+    Local,
+    Loop
 };
 class Game{
     struct{
-        vulkan::Buffer ban;
         vulkan::Buffer grid;
         vulkan::Buffer marks;
         vulkan::Buffer select;
     }uniform;
     Grid mGrid;
+    GameMode mMode;
     cmplx::complex_t z;
     Tesseract mTesseract;
     glm::uvec4 mSelectPos;
@@ -46,16 +51,20 @@ class Game{
     std::vector<glm::vec4>mFunctionPos;
     vk::DescriptorSetLayout mSetLayout;
     std::vector<vk::DescriptorSet>descriptorSet;
+
+    exprtk::parser<cmplx::complex_t>mParser;
+    exprtk::expression<cmplx::complex_t>mExpression;
+    exprtk::symbol_table<cmplx::complex_t>mSymbol_table;
+
     Map_Type mMap[MAP_WIDTH][MAP_HEIGHT][MAP_DEPTH][MAP_HYPER];
-    exprtk::parser<cmplx::complex_t>       mParser;
-    exprtk::expression<cmplx::complex_t>   mExpression;
-    exprtk::symbol_table<cmplx::complex_t> mSymbol_table;
 
     void CreateUniform(const vulkan::Device&device);
 
     void initializeExprtk();
 
     uint32_t GetMapTypeCount(Map_Type type)const noexcept;
+
+    void SetHistroy();
 
     void SetupDescriptorSetLayout(vk::Device device);
     void UpdateDescriptorSetLayout(vk::Device device, const vulkan::Pool&pool);
@@ -71,6 +80,8 @@ public:
     void DrawGrid(vk::CommandBuffer command, vk::PipelineLayout layout);
     void DrawEdge(vk::CommandBuffer command, vk::PipelineLayout layout);
 
+    void ResetMap();
+
     void Setup(const vulkan::Device &device, vk::Queue graphics, const vulkan::Pool &pool);
     std::string SetFunction(const vulkan::Device &device, const std::string&funStr, vk::Queue graphics, const vulkan::Pool &pool);
 
@@ -82,12 +93,20 @@ public:
     auto GetMarksCount()const noexcept{
         return mMarksCount;
     }
+    auto GetGameMode()const noexcept{
+        return mMode;
+    }
+    auto GetSelectPos()const noexcept{
+        return mSelectPos;
+    }
     auto GetDestriptorSetLayout()const noexcept{
         return mSetLayout;
     }
     void Next(){
         ++mBanCount;
         ++mMarksCount;
+        SetHistroy();
+        ClearMapType();
     }
     void MoveSelect(uint32_t dx, uint32_t dy, uint32_t dz, uint32_t dw){
         mSelectPos.x = glm::clamp(mSelectPos.x + dx, 0u, MAP_WIDTH - 1);
@@ -98,8 +117,12 @@ public:
     bool Ready()const noexcept{
         return GetMapTypeCount(Map_Type::Marks) >= mMarksCount && GetMapTypeCount(Map_Type::Ban) >= mBanCount;
     }
+    void SetGameMode(GameMode mode){
+        mMode = mode;
+    }
     void SetMap(Map_Type type){
-        mMap[mSelectPos.x][mSelectPos.y][mSelectPos.z][mSelectPos.w] = type;
+        if(mMap[mSelectPos.x][mSelectPos.y][mSelectPos.z][mSelectPos.w] == Map_Type::Empty)
+            mMap[mSelectPos.x][mSelectPos.y][mSelectPos.z][mSelectPos.w] = type;
     }
     void SetMap(){
         if(GetMapTypeCount(Map_Type::Marks) < mMarksCount){

@@ -224,7 +224,25 @@ void Tesseract::CreateTesseract(const vulkan::Device&device, vk::Queue graphics,
         Vertex(glm::vec4(-.5, -.5,  .5,  .5), glm::vec3(1, 0, 0)),
         Vertex(glm::vec4(.5, -.5,  .5,  .5), glm::vec3(1, 0, 0)),
         Vertex(glm::vec4(.5,  .5,  .5,  .5), glm::vec3(1, 0, 0)),
-        Vertex(glm::vec4(-.5,  .5,  .5,  .5), glm::vec3(1, 0, 0))
+        Vertex(glm::vec4(-.5,  .5,  .5,  .5), glm::vec3(1, 0, 0)),
+
+        Vertex(glm::vec4(-.5, -.5, -.5, -.5), glm::vec3(.5)), // 顶点 0
+        Vertex(glm::vec4(.5, -.5, -.5, -.5), glm::vec3(.5)), // 顶点 1
+        Vertex(glm::vec4(.5,  .5, -.5, -.5), glm::vec3(.5)), // 顶点 2
+        Vertex(glm::vec4(-.5,  .5, -.5, -.5), glm::vec3(.5)), // 顶点 3
+        Vertex(glm::vec4(-.5, -.5,  .5, -.5), glm::vec3(.5)), // 顶点 4
+        Vertex(glm::vec4(.5, -.5,  .5, -.5), glm::vec3(.5)), // 顶点 5
+        Vertex(glm::vec4(.5,  .5,  .5, -.5), glm::vec3(.5)), // 顶点 6
+        Vertex(glm::vec4(-.5,  .5,  .5, -.5), glm::vec3(.5)), // 顶点 7
+
+        Vertex(glm::vec4(-.5, -.5, -.5,  .5), glm::vec3(.5)),
+        Vertex(glm::vec4(.5, -.5, -.5,  .5), glm::vec3(.5)),
+        Vertex(glm::vec4(.5,  .5, -.5,  .5), glm::vec3(.5)),
+        Vertex(glm::vec4(-.5,  .5, -.5,  .5), glm::vec3(.5)),
+        Vertex(glm::vec4(-.5, -.5,  .5,  .5), glm::vec3(.5)),
+        Vertex(glm::vec4(.5, -.5,  .5,  .5), glm::vec3(.5)),
+        Vertex(glm::vec4(.5,  .5,  .5,  .5), glm::vec3(.5)),
+        Vertex(glm::vec4(-.5,  .5,  .5,  .5), glm::vec3(.5))
     };
     const uint16_t indices[] = {
         //w = -1(内层)

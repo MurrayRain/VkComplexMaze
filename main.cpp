@@ -80,6 +80,8 @@ std::array<ImGuiPlaneInput, 2>g_Plane;
 glm::vec3 g_MousePos;
 ImGuiInput g_ImGuiInput;
 
+vulkan::Primitive g_CoordinateSystem;
+
 bool g_AllowInputFunction;
 void UpdateUniform(const vulkan::Device&device){
     const mglm::mat5 projection = mglm::ortho(-1, 1, -1, 1, -1, 1, -1, 1);
@@ -228,11 +230,39 @@ void ShowRotate(){
         UpdateUniform(g_VulkanDevice);
     }
 }
+void RandTarget(){
+    uint32_t count = rand() % 5;
+    for (size_t i = 0; i < count; i++){
+        g_Game.MoveSelect(2 * (rand() % 2) - 1.0f, 2 * (rand() % 2) - 1.0f, 2 * (rand() % 2) - 1.0f, 2 * (rand() % 2) - 1.0f);
+    }
+    g_Game.SetMap();
+    UpdateUniform(g_VulkanDevice);
+}
 void UpdateImGui(vk::CommandBuffer command){
     ImGui_ImplGlfw_NewFrame();
+    static bool bLocal = true, bLoop;
     ImGui::NewFrame();
     if(ImGui::BeginMainMenuBar()){
         if(ImGui::BeginMenu("游戏")){
+            if(ImGui::BeginMenu("模式")){
+                if(ImGui::MenuItem("本地", nullptr, &bLocal)){
+                    bLoop = false;
+                    g_Game.ResetMap();
+                    g_Game.ClearMapType();
+                    g_Game.SetGameMode(GameMode::Local);
+                }
+                if(ImGui::MenuItem("闯关", nullptr, &bLoop)){
+                    bLocal = false;
+                    g_Game.ResetMap();
+                    g_Game.ClearMapType();
+                    g_Game.SetGameMode(GameMode::Loop);
+                    for (size_t i = 0; i < g_Game.GetBanCount() + g_Game.GetMarksCount(); i++){
+                        RandTarget();
+                    }
+                    g_AllowInputFunction = true;
+                }
+                ImGui::EndMenu();
+            }
             if(ImGui::MenuItem("重置")){
                 g_Game.ClearMapType();
                 UpdateUniform(g_VulkanDevice);
@@ -249,21 +279,29 @@ void UpdateImGui(vk::CommandBuffer command){
         static bool bDone;
         static std::string error;
         static char functionString[MAXBYTE];
+        auto selectPos = g_Game.GetSelectPos();
         ImGui::Text("fps:%f", g_ImGuiInput.fps);
         ImGui::Text("target count:%d;ban count:%d", g_Game.GetMarksCount(), g_Game.GetBanCount());
+        ImGui::Text("select pos:%d, %d, %d, %d", selectPos.x, selectPos.y, selectPos.z, selectPos.w);
         ImGui::BeginDisabled(!g_AllowInputFunction);
         ImGui::InputText("复变函数", functionString, MAXBYTE);
+        ImGui::Text("%s", error.c_str());
         if(ImGui::Button("确定")){
             error = g_Game.SetFunction(g_VulkanDevice, functionString, g_VulkanQueue.graphics, g_VulkanPool);
             bDone = g_Game.Done();
         }
         ImGui::EndDisabled();
-        ImGui::Text("%s", error.c_str());
         ImGui::BeginDisabled(!bDone);
         if(ImGui::Button("下一关")){
-            g_Game.ClearMapType();
             g_Game.Next();
             bDone = false;
+            g_AllowInputFunction = false;
+            if(g_Game.GetGameMode() == GameMode::Loop){
+                for (size_t i = 0; i < g_Game.GetBanCount() + g_Game.GetMarksCount(); i++){
+                    RandTarget();
+                }                    
+                g_AllowInputFunction = true;
+            }
             UpdateUniform(g_VulkanDevice);
         }
         ImGui::EndDisabled();
@@ -330,7 +368,11 @@ void Draw(vk::CommandBuffer command, const vk::Pipeline *pipeline, uint32_t coun
     //遍历函数值和判断超立方体内部
     g_Game.Draw(command, g_PipelineLayout);
     command.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline[1]);
-    g_Game.DrawEdge(command, g_PipelineLayout);
+    g_CoordinateSystem.Bind(command);
+    g_CoordinateSystem.Draw(command);
+    if(g_Game.GetGameMode() == GameMode::Local){
+        g_Game.DrawEdge(command, g_PipelineLayout);
+    }
 }
 void RecordCommand(vk::CommandBuffer command, vulkan::Image&color, vulkan::Image&depth){
     vulkan::framework::BeginCommands(command, vk::CommandBufferUsageFlagBits::eOneTimeSubmit);
@@ -358,38 +400,39 @@ void RecordCommand(vk::CommandBuffer command, vk::Framebuffer frame, vk::RenderP
     command.endRenderPass();
     command.end();
 }
-
 void keybutton(GLFWwindow *window, int key, int scancode, [[maybe_unused]]int action, [[maybe_unused]]int mods){
     if(action == GLFW_RELEASE){
-        if(key == GLFW_KEY_ENTER){
-            g_Game.SetMap();
-            g_AllowInputFunction = g_Game.Ready();
+        if(g_Game.GetGameMode() == GameMode::Local){
+            if(key == GLFW_KEY_ENTER){
+                g_Game.SetMap();
+                g_AllowInputFunction = g_Game.Ready();
+            }
+            else if(key == GLFW_KEY_W){
+                g_Game.MoveSelect(0, 0, 1, 0);
+            }
+            else if(key == GLFW_KEY_S){
+                g_Game.MoveSelect(0, 0, -1, 0);
+            }
+            else if(key == GLFW_KEY_A){
+                g_Game.MoveSelect(-1, 0, 0, 0);
+            }
+            else if(key == GLFW_KEY_D){
+                g_Game.MoveSelect(1, 0, 0, 0);
+            }
+            else if(key == GLFW_KEY_Q){
+                g_Game.MoveSelect(0, -1, 0, 0);
+            }
+            else if(key == GLFW_KEY_E){
+                g_Game.MoveSelect(0, 1, 0, 0);
+            }
+            else if(key == GLFW_KEY_Z){
+                g_Game.MoveSelect(0, 0, 0, -1);
+            }
+            else if(key == GLFW_KEY_C){
+                g_Game.MoveSelect(0, 0, 0, 1);
+            }
+            UpdateUniform(g_VulkanDevice);
         }
-        else if(key == GLFW_KEY_W){
-            g_Game.MoveSelect(0, 0, 1, 0);
-        }
-        else if(key == GLFW_KEY_S){
-            g_Game.MoveSelect(0, 0, -1, 0);
-        }
-        else if(key == GLFW_KEY_A){
-            g_Game.MoveSelect(-1, 0, 0, 0);
-        }
-        else if(key == GLFW_KEY_D){
-            g_Game.MoveSelect(1, 0, 0, 0);
-        }
-        else if(key == GLFW_KEY_Q){
-            g_Game.MoveSelect(0, -1, 0, 0);
-        }
-        else if(key == GLFW_KEY_E){
-            g_Game.MoveSelect(0, 1, 0, 0);
-        }
-        else if(key == GLFW_KEY_Z){
-            g_Game.MoveSelect(0, 0, 0, -1);
-        }
-        else if(key == GLFW_KEY_C){
-            g_Game.MoveSelect(0, 0, 0, 1);
-        }
-        UpdateUniform(g_VulkanDevice);
     }
 }
 void mousecursor(GLFWwindow *window, double xpos, double ypos, double zpos){
@@ -542,7 +585,39 @@ void CreateGraphicsPipeline(vk::Device device, VkPipelineLayout layout){
     device.destroyShaderModule(shaderStages[0].module);
     device.destroyShaderModule(shaderStages[1].module);
 }
+void CreateCoordinateSystem(const vulkan::Device&device){
+    std::vector<Vertex> vertices;
+    Vertex v;
+    v.color = glm::vec3(0, 5, 0);
+    v.pos = glm::vec4(0, -5, 0, 0);
+    vertices.push_back(v);
+    v.pos = glm::vec4(0, 5, 0, 0);
+    vertices.push_back(v);
 
+    v.color = glm::vec3(5, 0, 0);
+    v.pos = glm::vec4(-5, 0, 0, 0);
+    vertices.push_back(v);
+    v.pos = glm::vec4(5, 0, 0, 0);
+    vertices.push_back(v);
+
+    v.color = glm::vec4(0, 0, 5, 0);
+    v.pos = glm::vec4(0, 0, -5, 0);
+    vertices.push_back(v);
+    v.pos = glm::vec4(0, 0, 5, 0);
+    vertices.push_back(v);
+
+    v.color = glm::vec3(1, 1, 0);
+    v.pos = glm::vec4(0, 0, 0, -5);//w轴必须在某种视角下才能看到
+    vertices.push_back(v);
+    v.pos = glm::vec4(0, 0, 0, 5);
+    vertices.push_back(v);
+    if(!g_CoordinateSystem.IsVaildIndex() || !g_CoordinateSystem.IsVaildVertex()){
+        g_CoordinateSystem.CreateVertexBuffer(device, vertices.data(), sizeof(Vertex) * vertices.size(), vertices.size(), g_VulkanQueue.graphics, g_VulkanPool);
+    }
+    else{
+        g_CoordinateSystem.UpdateVertexData(device, vertices.data(), g_VulkanQueue.graphics, g_VulkanPool);
+    }
+}
 void SetupDescriptorSetLayout(vk::Device device){
     std::array bindings = {
         vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eUniformBuffer, 1, vk::ShaderStageFlagBits::eVertex)
@@ -561,22 +636,24 @@ void Setup(GLFWwindow *window){
 
     SetupDescriptorSetLayout(g_VulkanDevice);
     
+
+    CreateCoordinateSystem(g_VulkanDevice);
+
     g_PipelineCache.Create(g_VulkanDevice, "GraphicsPipelineCache");
 
-    g_Game.SetBanCount(MAP_WIDTH / 4);
-    g_Game.SetMarksCount(MAP_WIDTH / 4);
+    g_Game.SetBanCount(1);
+    g_Game.SetMarksCount(1);
     g_Game.Setup(g_VulkanDevice, g_VulkanQueue.graphics, g_VulkanPool);
-    // g_Game.SetFunction(g_VulkanDevice, [](const std::complex<float>&z){return std::tan(z);}, g_VulkanQueue.graphics, g_VulkanPool);
+
+    g_Sets = g_VulkanPool.AllocateDescriptorSets(g_VulkanDevice, {g_SetLayouts[0], g_SetLayouts[1]});
+
+    CreateMVPUBO(g_VulkanDevice);
 
     CreatePipelineLayout(g_VulkanDevice);
     CreateGraphicsPipeline(g_VulkanDevice, g_PipelineLayout);
 
     g_Camera3d.CreateUniform(g_VulkanDevice);
     g_Camera3d.UpdateUniform(g_VulkanDevice);
-
-    g_Sets = g_VulkanPool.AllocateDescriptorSets(g_VulkanDevice, {g_SetLayouts[0], g_SetLayouts[1]});
-
-    CreateMVPUBO(g_VulkanDevice);
 
     std::vector bindings = {
         vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eUniformBuffer, 1, vk::ShaderStageFlagBits::eVertex)

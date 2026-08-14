@@ -6,19 +6,18 @@ void Game::CreateUniform(const vulkan::Device &device){
     int32_t minUniformBufferOffset = ALIGN(sizeof(float) * 25, properties.limits.minUniformBufferOffsetAlignment);
     uniform.grid.Create(device, minUniformBufferOffset, vk::BufferUsageFlagBits::eStorageBuffer, vma::MemoryUsage::eCpuToGpu);
     uniform.select.Create(device, minUniformBufferOffset, vk::BufferUsageFlagBits::eStorageBuffer, vma::MemoryUsage::eCpuToGpu);
-    uniform.ban.Create(device, minUniformBufferOffset, MAP_WIDTH * MAP_HEIGHT * MAP_DEPTH * MAP_HYPER, vk::BufferUsageFlagBits::eStorageBuffer, vma::MemoryUsage::eCpuToGpu);
     uniform.marks.Create(device, minUniformBufferOffset, MAP_WIDTH * MAP_HEIGHT * MAP_DEPTH * MAP_HYPER, vk::BufferUsageFlagBits::eStorageBuffer, vma::MemoryUsage::eCpuToGpu);
     mglm::mat5 model = mglm::mat5(1.0f);
     uniform.grid.UpdateData(device, model.data);
 }
 void Game::initializeExprtk(){
-    mSymbol_table.add_constant("pi",  cmplx::complex_t(M_PI, 0));
-    mSymbol_table.add_constant("e",   cmplx::complex_t(M_E, 0));
-    mSymbol_table.add_constant("j", cmplx::complex_t(0, 1));
-    mSymbol_table.add_constant("i", cmplx::complex_t(0,1));
-    mSymbol_table.add_constant("epsilon",  cmplx::complex_t(DBL_EPSILON, 0));
-    mSymbol_table.add_constant("inf",      cmplx::complex_t(INFINITY, 0));
     mSymbol_table.add_variable("z", z);
+    mSymbol_table.add_constant("i", cmplx::complex_t(0,1));
+    mSymbol_table.add_constant("j", cmplx::complex_t(0, 1));
+    mSymbol_table.add_constant("e", cmplx::complex_t(M_E, 0));
+    mSymbol_table.add_constant("pi", cmplx::complex_t(M_PI, 0));
+    mSymbol_table.add_constant("inf", cmplx::complex_t(INFINITY, 0));
+    mSymbol_table.add_constant("epsilon", cmplx::complex_t(DBL_EPSILON, 0));
     if(!mExpression.register_symbol_table(mSymbol_table)){
         spdlog::error("in function {}:failed to register symbol", __FUNCTION__);
     }
@@ -39,6 +38,20 @@ uint32_t Game::GetMapTypeCount(Map_Type type)const noexcept{
     }
     return count;
 }
+void Game::SetHistroy(){
+    const int CELLS_PER_DIM = MAP_WIDTH;
+    for (int iw = 0; iw < CELLS_PER_DIM; ++iw) {
+        for (int iz = 0; iz < CELLS_PER_DIM; ++iz) {
+            for (int iy = 0; iy < CELLS_PER_DIM; ++iy) {
+                for (int ix = 0; ix < CELLS_PER_DIM; ++ix) {
+                    if(mMap[ix][iy][iz][iw] == Map_Type::Ban || mMap[ix][iy][iz][iw] == Map_Type::Marks){
+                        mMap[ix][iy][iz][iw] = Map_Type::history;
+                    }
+                }
+            }
+        }
+    }
+}
 void Game::SetupDescriptorSetLayout(vk::Device device){
     std::array bindings = {
         vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eStorageBufferDynamic, 1, vk::ShaderStageFlagBits::eVertex)
@@ -46,15 +59,15 @@ void Game::SetupDescriptorSetLayout(vk::Device device){
     mSetLayout = device.createDescriptorSetLayout(vk::DescriptorSetLayoutCreateInfo({}, bindings));
 }
 void Game::UpdateDescriptorSetLayout(vk::Device device, const vulkan::Pool&pool){
-    descriptorSet  = pool.AllocateDescriptorSets(device, {mSetLayout, mSetLayout, mSetLayout, mSetLayout});
+    descriptorSet  = pool.AllocateDescriptorSets(device, {mSetLayout, mSetLayout, mSetLayout});
     std::vector bindings = {
         vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eStorageBufferDynamic, 1, vk::ShaderStageFlagBits::eVertex)
     };
-    vulkan::framework::UpdateDescriptorSets(device, bindings, {uniform.ban}, descriptorSet[0]);
-    vulkan::framework::UpdateDescriptorSets(device, bindings, {uniform.grid}, descriptorSet[1]);
-    vulkan::framework::UpdateDescriptorSets(device, bindings, {uniform.marks}, descriptorSet[2]);
-    vulkan::framework::UpdateDescriptorSets(device, bindings, {uniform.select}, descriptorSet[3]);
+    vulkan::framework::UpdateDescriptorSets(device, bindings, {uniform.grid}, descriptorSet[0]);
+    vulkan::framework::UpdateDescriptorSets(device, bindings, {uniform.marks}, descriptorSet[1]);
+    vulkan::framework::UpdateDescriptorSets(device, bindings, {uniform.select}, descriptorSet[2]);
 }
+//闯关模式?随机超立方体位置?
 void Game::UpdateUniform(const vulkan::Device &device, const mglm::mat5&rotate){
     mglm::mat5 model;
     
@@ -76,19 +89,13 @@ void Game::UpdateUniform(const vulkan::Device &device, const mglm::mat5&rotate){
                 for (int ix = 0; ix < CELLS_PER_DIM; ++ix) {
                     const uint32_t i = HYPER_DEPTH_ROW_COLUMN_TO_INDEX(iw, iz, iy, ix, MAP_DEPTH, MAP_HEIGHT, MAP_WIDTH);
                     const glm::vec4 pos = glm::vec4(ix - offset, iy - offset, iz - offset, iw - offset);
-                    if(mMap[ix][iy][iz][iw] == Map_Type::Marks){
+                    if(mMap[ix][iy][iz][iw] != Map_Type::Empty){
                         mMarksPos.push_back(pos);
                         model = mglm::translate(rotate, mglm::vec4(pos.x, pos.y, pos.z, pos.w)) * scale;
                         uniform.marks.UpdateData(device, &model, i * uniform.marks.GetSize());
                     }
-                    else if(mMap[ix][iy][iz][iw] == Map_Type::Ban){
-                        mBanPos.push_back(pos);
-                        model = mglm::translate(rotate, mglm::vec4(pos.x, pos.y, pos.z, pos.w)) * scale;
-                        uniform.ban.UpdateData(device, &model, i * uniform.ban.GetSize());
-                    }
                     else{
                         model = mglm::translate(mglm::mat5(1.0f), mglm::vec4(1000));
-                        uniform.ban.UpdateData(device, &model, i * uniform.ban.GetSize());
                         uniform.marks.UpdateData(device, &model, i * uniform.marks.GetSize());
                     }
                 }
@@ -108,16 +115,6 @@ void Game::ClearMapType(){
     mFunctionPos.clear();
     mFunction.SetIndexCount(0);
     mFunction.SetVertexCount(0);
-    const int CELLS_PER_DIM = MAP_WIDTH;
-    for (int iw = 0; iw < CELLS_PER_DIM; ++iw) {
-        for (int iz = 0; iz < CELLS_PER_DIM; ++iz) {
-            for (int iy = 0; iy < CELLS_PER_DIM; ++iy) {
-                for (int ix = 0; ix < CELLS_PER_DIM; ++ix) {
-                    mMap[ix][iy][iz][iw] = Map_Type::Empty;
-                }
-            }
-        }
-    }
 }
 void Game::Cleanup(const vulkan::Device &device){
     mGrid.Cleanup(device);
@@ -220,13 +217,12 @@ void Game::Setup(const vulkan::Device &device, vk::Queue graphics, const vulkan:
 
     UpdateDescriptorSetLayout(device, pool);
 
-    UpdateUniform(device, mglm::mat5(1.0f));
-
     mGrid.Update(device, graphics, pool);
     mTesseract.Update(device, graphics, pool);
 }
 std::string Game::SetFunction(const vulkan::Device &device, const std::string&funStr, vk::Queue graphics, const vulkan::Pool &pool){
     mExpression.release();
+    mExpression.register_symbol_table(mSymbol_table);
     if(!mParser.compile(funStr, mExpression)){
         return mParser.error();
     }
@@ -287,30 +283,53 @@ std::string Game::SetFunction(const vulkan::Device &device, const std::string&fu
 void Game::Draw(vk::CommandBuffer command, vk::PipelineLayout layout){
     uint32_t dynamicOffset = 0;
     mTesseract.Bind(command);
-    for (size_t i = 0; i < sizeof(mMap) / sizeof(Map_Type); i++){
-        dynamicOffset = i * uniform.ban.GetSize();
-        command.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, layout, 2u, descriptorSet[0], dynamicOffset);
-        mTesseract.Draw(command, 16);
-    }
-    for (size_t i = 0; i < sizeof(mMap) / sizeof(Map_Type); i++){
-        dynamicOffset = i * uniform.marks.GetSize();
-        command.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, layout, 2u, descriptorSet[2], dynamicOffset);
-        mTesseract.Draw(command);
+    for (uint32_t iw = 0; iw < MAP_HYPER; ++iw) {
+        for (uint32_t iz = 0; iz < MAP_DEPTH; ++iz) {
+            for (uint32_t iy = 0; iy < MAP_HEIGHT; ++iy) {
+                for (uint32_t ix = 0; ix < MAP_WIDTH; ++ix) {
+                    const uint32_t i = HYPER_DEPTH_ROW_COLUMN_TO_INDEX(iw, iz, iy, ix, MAP_DEPTH, MAP_HEIGHT, MAP_WIDTH);
+                    dynamicOffset = i * uniform.marks.GetSize();
+                    command.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, layout, 2u, descriptorSet[1], dynamicOffset);
+                    if(mMap[ix][iy][iz][iw] == Map_Type::Ban){
+                        mTesseract.Draw(command, 16);
+                    }
+                    else if(mMap[ix][iy][iz][iw] == Map_Type::history){
+                        mTesseract.Draw(command, 32);
+                    }
+                    else if(mMap[ix][iy][iz][iw] == Map_Type::Marks){
+                        mTesseract.Draw(command);
+                    }
+                }
+            }
+        }
     }
     dynamicOffset = 0;
-    command.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, layout, 2u, descriptorSet[1], dynamicOffset);
+    command.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, layout, 2u, descriptorSet[0], dynamicOffset);
     mFunction.Bind(command);
     mFunction.Draw(command);
 }
 
 void Game::DrawGrid(vk::CommandBuffer command, vk::PipelineLayout layout){
     uint32_t dynamicOffset = 0;
-    command.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, layout, 2u, descriptorSet[1], dynamicOffset);
+    command.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, layout, 2u, descriptorSet[0], dynamicOffset);
     mGrid.Draw(command, layout);
 }
 
 void Game::DrawEdge(vk::CommandBuffer command, vk::PipelineLayout layout){
     uint32_t dynamicOffset = 0;
-    command.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, layout, 2u, descriptorSet[3], dynamicOffset);
+    command.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, layout, 2u, descriptorSet[2], dynamicOffset);
     mTesseract.DrawEdge(command, layout);
+}
+
+void Game::ResetMap(){
+    const int CELLS_PER_DIM = MAP_WIDTH;
+    for (int iw = 0; iw < CELLS_PER_DIM; ++iw) {
+        for (int iz = 0; iz < CELLS_PER_DIM; ++iz) {
+            for (int iy = 0; iy < CELLS_PER_DIM; ++iy) {
+                for (int ix = 0; ix < CELLS_PER_DIM; ++ix) {
+                    mMap[ix][iy][iz][iw] = Map_Type::Empty;
+                }
+            }
+        }
+    }
 }
