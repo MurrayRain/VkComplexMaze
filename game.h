@@ -10,6 +10,9 @@
 #ifndef MAXBYTE
 #define MAXBYTE 0xff
 #endif
+#ifndef M_E
+#define M_E 2.7182818284590452354
+#endif
 #define MAP_WIDTH 10u
 #define MAP_HEIGHT MAP_WIDTH
 #define MAP_DEPTH MAP_HEIGHT
@@ -37,7 +40,7 @@ class Game{
     glm::uvec4 mSelectPos;
     uint32_t mBanCount = 1;
     uint32_t mMarksCount = 1;
-    vulkan::Primitive function;
+    vulkan::Primitive mFunction;
     std::vector<glm::vec4>mBanPos;
     std::vector<glm::vec4>mMarksPos;
     std::vector<glm::vec4>mFunctionPos;
@@ -73,6 +76,12 @@ public:
 
     void UpdateUniform(const vulkan::Device&device, const mglm::mat5&rotate);
 
+    auto GetBanCount()const noexcept{
+        return mBanCount;
+    }
+    auto GetMarksCount()const noexcept{
+        return mMarksCount;
+    }
     auto GetDestriptorSetLayout()const noexcept{
         return mSetLayout;
     }

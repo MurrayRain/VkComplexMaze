@@ -106,6 +106,8 @@ void Game::ClearMapType(){
     mBanPos.clear();
     mMarksPos.clear();
     mFunctionPos.clear();
+    mFunction.SetIndexCount(0);
+    mFunction.SetVertexCount(0);
     const int CELLS_PER_DIM = MAP_WIDTH;
     for (int iw = 0; iw < CELLS_PER_DIM; ++iw) {
         for (int iz = 0; iz < CELLS_PER_DIM; ++iz) {
@@ -119,7 +121,7 @@ void Game::ClearMapType(){
 }
 void Game::Cleanup(const vulkan::Device &device){
     mGrid.Cleanup(device);
-    function.Destroy(device);
+    mFunction.Destroy(device);
     mTesseract.Cleanup(device);
     device.GetDevice().destroyDescriptorSetLayout(mSetLayout);
 }
@@ -272,13 +274,13 @@ std::string Game::SetFunction(const vulkan::Device &device, const std::string&fu
             indices.push_back(bl);
         }
     }
-    if(!function.IsVaildIndex() || !function.IsVaildVertex()){
-        function.CreateIndexBuffer(device, indices.data(), sizeof(uint16_t) * indices.size(), graphics, pool);
-        function.CreateVertexBuffer(device, vertices.data(), sizeof(Vertex) * vertices.size(), vertices.size(), graphics, pool);
+    if(!mFunction.IsVaildIndex() || !mFunction.IsVaildVertex() || mFunction.GetIndexCount() != indices.size() || mFunction.GetVertexCount() != vertices.size()){
+        mFunction.CreateIndexBuffer(device, indices.data(), sizeof(uint16_t) * indices.size(), graphics, pool);
+        mFunction.CreateVertexBuffer(device, vertices.data(), sizeof(Vertex) * vertices.size(), vertices.size(), graphics, pool);
     }
     else{
-        function.UpdateIndexData(device, indices.data(), graphics, pool);
-        function.UpdateVertexData(device, vertices.data(), graphics, pool);
+        mFunction.UpdateIndexData(device, indices.data(), graphics, pool);
+        mFunction.UpdateVertexData(device, vertices.data(), graphics, pool);
     }
     return "";
 }
@@ -297,8 +299,8 @@ void Game::Draw(vk::CommandBuffer command, vk::PipelineLayout layout){
     }
     dynamicOffset = 0;
     command.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, layout, 2u, descriptorSet[1], dynamicOffset);
-    function.Bind(command);
-    function.Draw(command);
+    mFunction.Bind(command);
+    mFunction.Draw(command);
 }
 
 void Game::DrawGrid(vk::CommandBuffer command, vk::PipelineLayout layout){

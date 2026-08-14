@@ -5,6 +5,7 @@
 #ifdef WIN32
 #include <Windows.h>
 #include <dbghelp.h>
+#pragma comment(lib, "Dbghelp.lib")
 #endif
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
@@ -12,7 +13,6 @@
 #include "Camera.hpp"
 #include "transform.hpp"
 #include "vulkan/queue.hpp"
-#include "PickingTexture.hpp"
 #include "vulkan/renderer.hpp"
 
 #include "imgui_impl/glfw.h"
@@ -62,8 +62,6 @@ vk::PipelineLayout g_PipelineLayout;
 std::array<vk::DescriptorSetLayout, 2>g_SetLayouts;
 
 vulkan::pipeline::Cache g_PipelineCache;
-
-PickingTexture g_PickingTexture;
 
 vulkan::Buffer g_MvpUbo;
 
@@ -234,6 +232,13 @@ void UpdateImGui(vk::CommandBuffer command){
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
     if(ImGui::BeginMainMenuBar()){
+        if(ImGui::BeginMenu("游戏")){
+            if(ImGui::MenuItem("重置")){
+                g_Game.ClearMapType();
+                UpdateUniform(g_VulkanDevice);
+            }
+            ImGui::EndMenu();
+        }
         if(ImGui::BeginMenu("旋转")){
             ImGui::MenuItem("自定义", nullptr, &g_ImGuiInput.rotateMode.custom);
             ImGui::EndMenu();
@@ -245,7 +250,7 @@ void UpdateImGui(vk::CommandBuffer command){
         static std::string error;
         static char functionString[MAXBYTE];
         ImGui::Text("fps:%f", g_ImGuiInput.fps);
-        ImGui::Text("mouse pos:%f, %f, %f", g_MousePos.x, g_MousePos.y, g_MousePos.z);
+        ImGui::Text("target count:%d;ban count:%d", g_Game.GetMarksCount(), g_Game.GetBanCount());
         ImGui::BeginDisabled(!g_AllowInputFunction);
         ImGui::InputText("复变函数", functionString, MAXBYTE);
         if(ImGui::Button("确定")){
@@ -254,14 +259,16 @@ void UpdateImGui(vk::CommandBuffer command){
         }
         ImGui::EndDisabled();
         ImGui::Text("%s", error.c_str());
-        ImGui::SeparatorText("四维旋转");
-        ShowRotate();
         ImGui::BeginDisabled(!bDone);
         if(ImGui::Button("下一关")){
             g_Game.ClearMapType();
-            g_Game.Next();       
+            g_Game.Next();
+            bDone = false;
+            UpdateUniform(g_VulkanDevice);
         }
         ImGui::EndDisabled();
+        ImGui::SeparatorText("四维旋转");
+        ShowRotate();
     }
     ImGui::End();
     ImGui::Render();
@@ -591,12 +598,6 @@ void Setup(GLFWwindow *window){
     g_ImGui.Setup(g_VulkanDevice, g_VulkanPool);
     g_ImGui.CreateFont(RESOURCE_PATH"fonts/SourceHanSerifCN-Bold.otf", g_VulkanQueue.graphics, g_VulkanPool);
     g_ImGui.CreatePipeline(g_VulkanRenderer.GetSurfaceFormat(), g_VulkanRenderer.GetDepthImage().GetFormat(), g_VulkanRenderer.GetRenderPass(), g_PipelineCache);
-
-    // g_PickingTexture.Setup(g_VulkanDevice, g_VulkanPool, g_WindowWidth, g_WindowHeight);
-    // auto attributeDescriptions = Vertex::inputAttributeDescriptions(0);
-    // g_PickingTexture.CreateGraphicsPipeline(g_VulkanDevice, g_PipelineLayout, g_PipelineCache, Vertex::inputBindingDescription(0),  std::vector<vk::VertexInputAttributeDescription>(attributeDescriptions.begin(), attributeDescriptions.end()));
-
-    // g_CommandBuffers = g_VulkanPool.AllocateCommandBuffers(g_VulkanDevice, g_VulkanRenderer.GetSwapchainImageSize());
 }
 void Cleanup(const vulkan::Device&device){
     vk::Device dev = device;
@@ -608,7 +609,6 @@ void Cleanup(const vulkan::Device&device){
     DestroyGraphicsPipeline(device);
     g_PipelineCache.Destroy(device, "GraphicsPipelineCache");
     g_Camera3d.DestroyUniform(device);
-    g_PickingTexture.Cleanup(device);
 }
 void RecreateSwapchain(void *userData){
     GLFWwindow* window = (GLFWwindow*)userData;
@@ -630,7 +630,6 @@ void RecreateSwapchain(void *userData){
 }
 void proccessInput(GLFWwindow *window){
     //该用按键吧wsad鼠标的四个方向，qe鼠标的上下移动，但只+=
-    // if(glfwGetKey(window))
 }
 void display(GLFWwindow* window){
     g_VulkanDevice.waitIdle();
