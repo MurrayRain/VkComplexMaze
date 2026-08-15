@@ -40,11 +40,13 @@ class Game{
     }uniform;
     Grid mGrid;
     GameMode mMode;
-    cmplx::complex_t z;
     Tesseract mTesseract;
     glm::uvec4 mSelectPos;
     uint32_t mBanCount = 1;
     uint32_t mMarksCount = 1;
+
+    cmplx::complex_t a, ib, z;
+
     vulkan::Primitive mFunction;
     std::vector<glm::vec4>mBanPos;
     std::vector<glm::vec4>mMarksPos;

@@ -231,7 +231,7 @@ void ShowRotate(){
     }
 }
 void RandTarget(){
-    uint32_t count = rand() % 5;
+    uint32_t count = rand() % 10;
     for (size_t i = 0; i < count; i++){
         g_Game.MoveSelect(2 * (rand() % 2) - 1.0f, 2 * (rand() % 2) - 1.0f, 2 * (rand() % 2) - 1.0f, 2 * (rand() % 2) - 1.0f);
     }
@@ -838,7 +838,7 @@ int main()
         return -1;
     }
     auto screenSize = GetScreenSize();
-    g_WindowWidth = std::min(screenSize.x, screenSize.y) * .7;
+    g_WindowWidth = std::min(screenSize.x, screenSize.y) * .75;
     g_WindowHeight = g_WindowWidth;
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
     GLFWwindow* window = glfwCreateWindow(g_WindowWidth, g_WindowHeight, "demo", NULL, NULL);

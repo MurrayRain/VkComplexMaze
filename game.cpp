@@ -12,7 +12,13 @@ void Game::CreateUniform(const vulkan::Device &device){
 }
 void Game::initializeExprtk(){
     mSymbol_table.add_variable("z", z);
-    mSymbol_table.add_constant("i", cmplx::complex_t(0,1));
+    mSymbol_table.add_variable("x", a);
+    mSymbol_table.add_variable("yi", ib);
+    mSymbol_table.add_variable("iy", ib);
+    mSymbol_table.add_variable("a", a);
+    mSymbol_table.add_variable("bi", ib);
+    mSymbol_table.add_variable("ib", ib);
+    mSymbol_table.add_constant("i", cmplx::complex_t(0, 1));
     mSymbol_table.add_constant("j", cmplx::complex_t(0, 1));
     mSymbol_table.add_constant("e", cmplx::complex_t(M_E, 0));
     mSymbol_table.add_constant("pi", cmplx::complex_t(M_PI, 0));
@@ -90,7 +96,10 @@ void Game::UpdateUniform(const vulkan::Device &device, const mglm::mat5&rotate){
                     const uint32_t i = HYPER_DEPTH_ROW_COLUMN_TO_INDEX(iw, iz, iy, ix, MAP_DEPTH, MAP_HEIGHT, MAP_WIDTH);
                     const glm::vec4 pos = glm::vec4(ix - offset, iy - offset, iz - offset, iw - offset);
                     if(mMap[ix][iy][iz][iw] != Map_Type::Empty){
-                        mMarksPos.push_back(pos);
+                        if(mMap[ix][iy][iz][iw] == Map_Type::Marks)
+                            mMarksPos.push_back(pos);
+                        else if(mMap[ix][iy][iz][iw] == Map_Type::Ban)
+                            mBanPos.push_back(pos);
                         model = mglm::translate(rotate, mglm::vec4(pos.x, pos.y, pos.z, pos.w)) * scale;
                         uniform.marks.UpdateData(device, &model, i * uniform.marks.GetSize());
                     }
@@ -220,9 +229,34 @@ void Game::Setup(const vulkan::Device &device, vk::Queue graphics, const vulkan:
     mGrid.Update(device, graphics, pool);
     mTesseract.Update(device, graphics, pool);
 }
+glm::vec3 hslToRgb(float h, float s, float l) {
+    auto hue2rgb = [](float p, float q, float t) -> float {
+        if (t < 0.f) t += 1.f;
+        if (t > 1.f) t -= 1.f;
+        if (t < 1.f/6.f) return p + (q - p) * 6.f * t;
+        if (t < 1.f/2.f) return q;
+        if (t < 2.f/3.f) return p + (q - p) * (2.f/3.f - t) * 6.f;
+        return p;
+    };
+
+    if (s == 0.f) {
+        return glm::vec3(l, l, l); // 灰色
+    }
+
+    float q = (l < 0.5f) ? l * (1.f + s) : l + s - l * s;
+    float p = 2.f * l - q;
+
+    float r = hue2rgb(p, q, h + 1.f/3.f);
+    float g = hue2rgb(p, q, h);
+    float b = hue2rgb(p, q, h - 1.f/3.f);
+
+    return glm::vec3(r, g, b);
+}
 std::string Game::SetFunction(const vulkan::Device &device, const std::string&funStr, vk::Queue graphics, const vulkan::Pool &pool){
     mExpression.release();
-    mExpression.register_symbol_table(mSymbol_table);
+    if(!mExpression.register_symbol_table(mSymbol_table)){
+        spdlog::error("in function {}:failed to register symbol", __FUNCTION__);
+    }
     if(!mParser.compile(funStr, mExpression)){
         return mParser.error();
     }
@@ -237,18 +271,38 @@ std::string Game::SetFunction(const vulkan::Device &device, const std::string&fu
     std::vector<uint16_t> indices;
     vertices.reserve(COUNT * COUNT);
     indices.reserve((COUNT - 1) * (COUNT * 2 + 1)); // strip + restart
-    for (uint32_t xi = 0; xi < COUNT; ++xi) {
-        float r = range_min + xi * step;//如果xi是float则不需要这么写
-        for (uint32_t yi = 0; yi < COUNT; ++yi) {
-            float i_coord = range_min + yi * step;
+    for (uint32_t ix = 0; ix < COUNT; ++ix) {
+        float r = range_min + ix * step;//如果xi是float则不需要这么写
+        for (uint32_t uy = 0; uy < COUNT; ++uy) {
+            float i_coord = range_min + uy * step;
             z = cmplx::complex_t(r, i_coord);
+            a = cmplx::complex_t(r, 0);
+            ib = cmplx::complex_t(0, i_coord);
             cmplx::complex_t val = mExpression.value();
             
             Vertex v;
 
             v.pos = glm::vec4(z.c_.real(), z.c_.imag(), val.c_.real(), val.c_.imag());
             mFunctionPos.push_back(v.pos);
-            v.color = v.pos * .5f + .5f;
+            double mag   = std::abs(val.c_);
+            double arg   = std::arg(val.c_);
+
+            //域着色：色相=辐角，亮度=对数模长
+            float hue = static_cast<float>((arg / (2.0 * M_PI) + 0.5));// 映射到[0,1]
+            double logMag = std::log(mag + 1e-12);  // 避免log(0)
+            float lightness = 0.55f + 0.35f * std::tanh(static_cast<float>(logMag * 0.7f));
+
+            glm::vec3 color = hslToRgb(hue, 0.9f, lightness);
+
+            // 特殊标记：零点（深蓝）、极点（亮红）
+            const float zeroThresh = 1e-2f;
+            const float poleThresh = 40.0f;
+            if (mag < zeroThresh) {
+                color = glm::vec3(0.0f, 0.1f, 1.0f);
+            } else if (mag > poleThresh) {
+                color = glm::vec3(1.0f, 0.25f, 0.25f);
+            }
+            v.color = color;
             vertices.push_back(v);
         }
     }
