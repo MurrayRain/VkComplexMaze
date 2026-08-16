@@ -28,22 +28,6 @@ void Game::initializeExprtk(){
         spdlog::error("in function {}:failed to register symbol", __FUNCTION__);
     }
 }
-uint32_t Game::GetMapTypeCount(Map_Type type)const noexcept{
-    uint32_t count = 0;
-    const int CELLS_PER_DIM = MAP_WIDTH;
-    for (int iw = 0; iw < CELLS_PER_DIM; ++iw) {
-        for (int iz = 0; iz < CELLS_PER_DIM; ++iz) {
-            for (int iy = 0; iy < CELLS_PER_DIM; ++iy) {
-                for (int ix = 0; ix < CELLS_PER_DIM; ++ix) {
-                    if(mMap[ix][iy][iz][iw] == type){
-                        ++count;
-                    }
-                }
-            }
-        }
-    }
-    return count;
-}
 void Game::SetHistroy(){
     const int CELLS_PER_DIM = MAP_WIDTH;
     for (int iw = 0; iw < CELLS_PER_DIM; ++iw) {
@@ -131,11 +115,11 @@ void Game::Cleanup(const vulkan::Device &device){
     mTesseract.Cleanup(device);
     device.GetDevice().destroyDescriptorSetLayout(mSetLayout);
 }
-bool Game::Done(){
+int32_t Game::Done(){
     if (mFunctionPos.empty() || mMarksPos.empty())
         return false;
 
-    const float halfSize = 0.5f;   // 超立方体半边长
+    const float halfSize = 0.5f;// 超立方体半边长
     uint32_t COUNT = static_cast<uint32_t>(std::sqrt(mFunctionPos.size()));
     bool hasGridEdges = (COUNT > 1 && COUNT * COUNT == mFunctionPos.size());
 
@@ -205,29 +189,16 @@ bool Game::Done(){
         return false;
     };
     for (const auto& targetCenter : mMarksPos) {
-        if (!intersectsHypercube(targetCenter))
-            return false;
+        if (!intersectsHypercube(targetCenter)){
+            return 0;
+        }
     }
     for (const auto& banCenter : mBanPos) {
         if (intersectsHypercube(banCenter))
-            return false;
+            return -1;
     }
 
-    return true;
-}
-void Game::Setup(const vulkan::Device &device, vk::Queue graphics, const vulkan::Pool &pool){
-    mSelectPos = glm::uvec4(MAP_WIDTH / 2, MAP_HEIGHT / 2, MAP_DEPTH / 2, MAP_HYPER / 2);
-
-    initializeExprtk();
-
-    SetupDescriptorSetLayout(device);
-
-    CreateUniform(device);
-
-    UpdateDescriptorSetLayout(device, pool);
-
-    mGrid.Update(device, graphics, pool);
-    mTesseract.Update(device, graphics, pool);
+    return 1;
 }
 glm::vec3 hslToRgb(float h, float s, float l) {
     auto hue2rgb = [](float p, float q, float t) -> float {
@@ -252,6 +223,111 @@ glm::vec3 hslToRgb(float h, float s, float l) {
 
     return glm::vec3(r, g, b);
 }
+void Game::Draw(vk::CommandBuffer command, vk::PipelineLayout layout){
+    uint32_t dynamicOffset = 0;
+    mTesseract.Bind(command);
+    for (uint32_t iw = 0; iw < MAP_HYPER; ++iw) {
+        for (uint32_t iz = 0; iz < MAP_DEPTH; ++iz) {
+            for (uint32_t iy = 0; iy < MAP_HEIGHT; ++iy) {
+                for (uint32_t ix = 0; ix < MAP_WIDTH; ++ix) {
+                    const uint32_t i = HYPER_DEPTH_ROW_COLUMN_TO_INDEX(iw, iz, iy, ix, MAP_DEPTH, MAP_HEIGHT, MAP_WIDTH);
+                    dynamicOffset = i * uniform.marks.GetSize();
+                    command.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, layout, 2u, descriptorSet[1], dynamicOffset);
+                    if(mMap[ix][iy][iz][iw] == Map_Type::Ban){
+                        mTesseract.Draw(command, 16);
+                    }
+                    else if(mMap[ix][iy][iz][iw] == Map_Type::history){
+                        mTesseract.Draw(command, 32);
+                    }
+                    else if(mMap[ix][iy][iz][iw] == Map_Type::Marks){
+                        mTesseract.Draw(command);
+                    }
+                }
+            }
+        }
+    }
+    dynamicOffset = 0;
+    command.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, layout, 2u, descriptorSet[0], dynamicOffset);
+    mFunction.Bind(command);
+    mFunction.Draw(command);
+}
+
+void Game::DrawGrid(vk::CommandBuffer command, vk::PipelineLayout layout){
+    uint32_t dynamicOffset = 0;
+    command.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, layout, 2u, descriptorSet[0], dynamicOffset);
+    mGrid.Draw(command, layout);
+}
+
+void Game::DrawEdge(vk::CommandBuffer command, vk::PipelineLayout layout){
+    uint32_t dynamicOffset = 0;
+    command.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, layout, 2u, descriptorSet[2], dynamicOffset);
+    mTesseract.DrawEdge(command, layout);
+}
+uint32_t Game::GetMapTypeCount(Map_Type type)const noexcept{
+    uint32_t count = 0;
+    const int CELLS_PER_DIM = MAP_WIDTH;
+    for (int iw = 0; iw < CELLS_PER_DIM; ++iw) {
+        for (int iz = 0; iz < CELLS_PER_DIM; ++iz) {
+            for (int iy = 0; iy < CELLS_PER_DIM; ++iy) {
+                for (int ix = 0; ix < CELLS_PER_DIM; ++ix) {
+                    if(mMap[ix][iy][iz][iw] == type){
+                        ++count;
+                    }
+                }
+            }
+        }
+    }
+    return count;
+}
+bool Game::Next(){
+    ++mBanCount;
+    ++mMarksCount;
+    SetHistroy();
+    ClearMapType();
+    const uint32_t marksCountt = mMarksCount + mBanCount;
+    const uint32_t historyCount = GetMapTypeCount(Map_Type::history);
+    const uint32_t totalCount = MAP_WIDTH * MAP_HEIGHT * MAP_DEPTH * MAP_HYPER;
+    if(mMode == GameMode::Local){
+        return marksCountt + historyCount < totalCount;
+    }
+    return marksCountt < totalCount;
+}
+void Game::ResetMap(){
+    const int CELLS_PER_DIM = MAP_WIDTH;
+    for (int iw = 0; iw < CELLS_PER_DIM; ++iw) {
+        for (int iz = 0; iz < CELLS_PER_DIM; ++iz) {
+            for (int iy = 0; iy < CELLS_PER_DIM; ++iy) {
+                for (int ix = 0; ix < CELLS_PER_DIM; ++ix) {
+                    mMap[ix][iy][iz][iw] = Map_Type::Empty;
+                }
+            }
+        }
+    }
+}
+void Game::RandTarget(){
+    for (size_t i = 0; i < mMarksCount + mBanCount; i++){
+        do{
+            uint32_t count = rand() % 10;
+            for (size_t i = 0; i < count; i++){
+                MoveSelect(2 * (rand() % 2) - 1.0f, 2 * (rand() % 2) - 1.0f, 2 * (rand() % 2) - 1.0f, 2 * (rand() % 2) - 1.0f);
+            }
+        }while(!SetMap());
+    }
+}
+void Game::Setup(const vulkan::Device &device, vk::Queue graphics, const vulkan::Pool &pool){
+    mSelectPos = glm::uvec4(MAP_WIDTH / 2, MAP_HEIGHT / 2, MAP_DEPTH / 2, MAP_HYPER / 2);
+
+    initializeExprtk();
+
+    SetupDescriptorSetLayout(device);
+
+    CreateUniform(device);
+
+    UpdateDescriptorSetLayout(device, pool);
+
+    mGrid.Update(device, graphics, pool);
+    mTesseract.Update(device, graphics, pool);
+}
 std::string Game::SetFunction(const vulkan::Device &device, const std::string&funStr, vk::Queue graphics, const vulkan::Pool &pool){
     mExpression.release();
     if(!mExpression.register_symbol_table(mSymbol_table)){
@@ -271,8 +347,8 @@ std::string Game::SetFunction(const vulkan::Device &device, const std::string&fu
     std::vector<uint16_t> indices;
     vertices.reserve(COUNT * COUNT);
     indices.reserve((COUNT - 1) * (COUNT * 2 + 1)); // strip + restart
-    for (uint32_t ix = 0; ix < COUNT; ++ix) {
-        float r = range_min + ix * step;//如果xi是float则不需要这么写
+    for (uint32_t ux = 0; ux < COUNT; ++ux) {
+        float r = range_min + ux * step;//如果xi是float则不需要这么写
         for (uint32_t uy = 0; uy < COUNT; ++uy) {
             float i_coord = range_min + uy * step;
             z = cmplx::complex_t(r, i_coord);
@@ -324,66 +400,14 @@ std::string Game::SetFunction(const vulkan::Device &device, const std::string&fu
             indices.push_back(bl);
         }
     }
-    if(!mFunction.IsVaildIndex() || !mFunction.IsVaildVertex() || mFunction.GetIndexCount() != indices.size() || mFunction.GetVertexCount() != vertices.size()){
+    if(!mFunction.IsVaildIndex() || !mFunction.IsVaildVertex() || mFunction.GetIndexCount() < indices.size() || mFunction.GetVertexCount() < vertices.size()){
         mFunction.CreateIndexBuffer(device, indices.data(), sizeof(uint16_t) * indices.size(), graphics, pool);
         mFunction.CreateVertexBuffer(device, vertices.data(), sizeof(Vertex) * vertices.size(), vertices.size(), graphics, pool);
     }
     else{
+        mFunction.SetIndexCount(indices.size());
         mFunction.UpdateIndexData(device, indices.data(), graphics, pool);
         mFunction.UpdateVertexData(device, vertices.data(), graphics, pool);
     }
     return "";
-}
-void Game::Draw(vk::CommandBuffer command, vk::PipelineLayout layout){
-    uint32_t dynamicOffset = 0;
-    mTesseract.Bind(command);
-    for (uint32_t iw = 0; iw < MAP_HYPER; ++iw) {
-        for (uint32_t iz = 0; iz < MAP_DEPTH; ++iz) {
-            for (uint32_t iy = 0; iy < MAP_HEIGHT; ++iy) {
-                for (uint32_t ix = 0; ix < MAP_WIDTH; ++ix) {
-                    const uint32_t i = HYPER_DEPTH_ROW_COLUMN_TO_INDEX(iw, iz, iy, ix, MAP_DEPTH, MAP_HEIGHT, MAP_WIDTH);
-                    dynamicOffset = i * uniform.marks.GetSize();
-                    command.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, layout, 2u, descriptorSet[1], dynamicOffset);
-                    if(mMap[ix][iy][iz][iw] == Map_Type::Ban){
-                        mTesseract.Draw(command, 16);
-                    }
-                    else if(mMap[ix][iy][iz][iw] == Map_Type::history){
-                        mTesseract.Draw(command, 32);
-                    }
-                    else if(mMap[ix][iy][iz][iw] == Map_Type::Marks){
-                        mTesseract.Draw(command);
-                    }
-                }
-            }
-        }
-    }
-    dynamicOffset = 0;
-    command.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, layout, 2u, descriptorSet[0], dynamicOffset);
-    mFunction.Bind(command);
-    mFunction.Draw(command);
-}
-
-void Game::DrawGrid(vk::CommandBuffer command, vk::PipelineLayout layout){
-    uint32_t dynamicOffset = 0;
-    command.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, layout, 2u, descriptorSet[0], dynamicOffset);
-    mGrid.Draw(command, layout);
-}
-
-void Game::DrawEdge(vk::CommandBuffer command, vk::PipelineLayout layout){
-    uint32_t dynamicOffset = 0;
-    command.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, layout, 2u, descriptorSet[2], dynamicOffset);
-    mTesseract.DrawEdge(command, layout);
-}
-
-void Game::ResetMap(){
-    const int CELLS_PER_DIM = MAP_WIDTH;
-    for (int iw = 0; iw < CELLS_PER_DIM; ++iw) {
-        for (int iz = 0; iz < CELLS_PER_DIM; ++iz) {
-            for (int iy = 0; iy < CELLS_PER_DIM; ++iy) {
-                for (int ix = 0; ix < CELLS_PER_DIM; ++ix) {
-                    mMap[ix][iy][iz][iw] = Map_Type::Empty;
-                }
-            }
-        }
-    }
 }

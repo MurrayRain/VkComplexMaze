@@ -64,8 +64,6 @@ class Game{
 
     void initializeExprtk();
 
-    uint32_t GetMapTypeCount(Map_Type type)const noexcept;
-
     void SetHistroy();
 
     void SetupDescriptorSetLayout(vk::Device device);
@@ -76,24 +74,35 @@ public:
     void ClearMapType();
     void Cleanup(const vulkan::Device&device);
     
-    bool Done();
+    int32_t Done();
 
     void Draw(vk::CommandBuffer command, vk::PipelineLayout layout);
     void DrawGrid(vk::CommandBuffer command, vk::PipelineLayout layout);
     void DrawEdge(vk::CommandBuffer command, vk::PipelineLayout layout);
 
+    uint32_t GetMapTypeCount(Map_Type type)const noexcept;
+
+    bool Next();
+    
     void ResetMap();
+    void RandTarget();
 
     void Setup(const vulkan::Device &device, vk::Queue graphics, const vulkan::Pool &pool);
     std::string SetFunction(const vulkan::Device &device, const std::string&funStr, vk::Queue graphics, const vulkan::Pool &pool);
 
     void UpdateUniform(const vulkan::Device&device, const mglm::mat5&rotate);
 
-    auto GetBanCount()const noexcept{
-        return mBanCount;
+    // auto GetBanCount()const noexcept{
+    //     return mBanCount;
+    // }
+    // auto GetMarksCount()const noexcept{
+    //     return mMarksCount;
+    // }
+    auto GetMarksPos()const noexcept{
+        return mMarksPos;
     }
-    auto GetMarksCount()const noexcept{
-        return mMarksCount;
+    auto GetBanPos()const noexcept{
+        return mBanPos;
     }
     auto GetGameMode()const noexcept{
         return mMode;
@@ -103,12 +112,6 @@ public:
     }
     auto GetDestriptorSetLayout()const noexcept{
         return mSetLayout;
-    }
-    void Next(){
-        ++mBanCount;
-        ++mMarksCount;
-        SetHistroy();
-        ClearMapType();
     }
     void MoveSelect(uint32_t dx, uint32_t dy, uint32_t dz, uint32_t dw){
         mSelectPos.x = glm::clamp(mSelectPos.x + dx, 0u, MAP_WIDTH - 1);
@@ -122,17 +125,21 @@ public:
     void SetGameMode(GameMode mode){
         mMode = mode;
     }
-    void SetMap(Map_Type type){
-        if(mMap[mSelectPos.x][mSelectPos.y][mSelectPos.z][mSelectPos.w] == Map_Type::Empty)
+    bool SetMap(Map_Type type){
+        if(mMap[mSelectPos.x][mSelectPos.y][mSelectPos.z][mSelectPos.w] == Map_Type::Empty){
             mMap[mSelectPos.x][mSelectPos.y][mSelectPos.z][mSelectPos.w] = type;
+            return true;
+        }
+        return false;
     }
-    void SetMap(){
+    bool SetMap(){
         if(GetMapTypeCount(Map_Type::Marks) < mMarksCount){
-            SetMap(Map_Type::Marks);
+            return SetMap(Map_Type::Marks);
         }
         else if(GetMapTypeCount(Map_Type::Ban) < mBanCount){
-            SetMap(Map_Type::Ban);
+            return SetMap(Map_Type::Ban);
         }
+        return false;
     }
     void SetBanCount(uint32_t count){
         mBanCount = count;

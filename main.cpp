@@ -230,12 +230,12 @@ void ShowRotate(){
         UpdateUniform(g_VulkanDevice);
     }
 }
-void RandTarget(){
-    uint32_t count = rand() % 10;
-    for (size_t i = 0; i < count; i++){
-        g_Game.MoveSelect(2 * (rand() % 2) - 1.0f, 2 * (rand() % 2) - 1.0f, 2 * (rand() % 2) - 1.0f, 2 * (rand() % 2) - 1.0f);
+void NewGame(){
+    g_Game.ResetMap();
+    g_Game.ClearMapType();
+    if(g_Game.GetGameMode() == GameMode::Loop){
+        g_Game.RandTarget();
     }
-    g_Game.SetMap();
     UpdateUniform(g_VulkanDevice);
 }
 void UpdateImGui(vk::CommandBuffer command){
@@ -256,12 +256,14 @@ void UpdateImGui(vk::CommandBuffer command){
                     g_Game.ResetMap();
                     g_Game.ClearMapType();
                     g_Game.SetGameMode(GameMode::Loop);
-                    for (size_t i = 0; i < g_Game.GetBanCount() + g_Game.GetMarksCount(); i++){
-                        RandTarget();
-                    }
+                    g_Game.RandTarget();
+                    UpdateUniform(g_VulkanDevice);
                     g_AllowInputFunction = true;
                 }
                 ImGui::EndMenu();
+            }
+            if(ImGui::MenuItem("新游戏")){
+                NewGame();
             }
             if(ImGui::MenuItem("重置")){
                 g_Game.ClearMapType();
@@ -276,31 +278,49 @@ void UpdateImGui(vk::CommandBuffer command){
         ImGui::EndMainMenuBar();
     }
     if(ImGui::Begin("复变函数棋")){
-        static bool bDone;
+        static int32_t iDone;
         static std::string error;
         static char functionString[MAXBYTE];
+        const int CELLS_PER_DIM = MAP_WIDTH;
+        const float GRID_TOTAL_SIZE = 10.0f;
+        const float cubeSize = GRID_TOTAL_SIZE / CELLS_PER_DIM;
+        const float offset = (CELLS_PER_DIM - 1) / 2.0f * cubeSize;
         auto selectPos = g_Game.GetSelectPos();
+        auto marksPos = g_Game.GetMarksPos(), banPos = g_Game.GetBanPos();
         ImGui::Text("fps:%f", g_ImGuiInput.fps);
-        ImGui::Text("target count:%d;ban count:%d", g_Game.GetMarksCount(), g_Game.GetBanCount());
+        if(iDone == 0){
+            ImGui::Text("the function does not pass through all target points.");
+        }
+        else if(iDone == -1){
+            ImGui::Text("the function passes through at least one forbidden point.");
+        }
+        for (size_t i = 0; i < marksPos.size(); i++){
+            ImGui::Text("target pos %d:%f, %f, %f, %f", i, marksPos[i].x + offset, marksPos[i].y + offset, marksPos[i].z + offset, marksPos[i].w + offset);
+        }
+        for (size_t i = 0; i < banPos.size(); i++){
+            ImGui::Text("ban pos %d:%f, %f, %f, %f", i, banPos[i].x + offset, banPos[i].y + offset, banPos[i].z + offset, banPos[i].w + offset);
+        }
         ImGui::Text("select pos:%d, %d, %d, %d", selectPos.x, selectPos.y, selectPos.z, selectPos.w);
         ImGui::BeginDisabled(!g_AllowInputFunction);
         ImGui::InputText("复变函数", functionString, MAXBYTE);
         ImGui::Text("%s", error.c_str());
         if(ImGui::Button("确定")){
             error = g_Game.SetFunction(g_VulkanDevice, functionString, g_VulkanQueue.graphics, g_VulkanPool);
-            bDone = g_Game.Done();
+            iDone = g_Game.Done();
         }
         ImGui::EndDisabled();
-        ImGui::BeginDisabled(!bDone);
+        ImGui::BeginDisabled(iDone != 1);
         if(ImGui::Button("下一关")){
-            g_Game.Next();
-            bDone = false;
-            g_AllowInputFunction = false;
-            if(g_Game.GetGameMode() == GameMode::Loop){
-                for (size_t i = 0; i < g_Game.GetBanCount() + g_Game.GetMarksCount(); i++){
-                    RandTarget();
-                }                    
-                g_AllowInputFunction = true;
+            if(g_Game.Next()){
+                iDone = false;
+                g_AllowInputFunction = false;
+                if(g_Game.GetGameMode() == GameMode::Loop){
+                    g_Game.RandTarget();
+                    g_AllowInputFunction = true;
+                }
+            }
+            else{
+                NewGame();
             }
             UpdateUniform(g_VulkanDevice);
         }
@@ -825,6 +845,11 @@ int main()
 #endif
     g_Logger->flush_on(spdlog::level::err);
 #ifdef NDEBUG
+#ifdef WIN32
+    srand(time(nullptr));
+#else
+    srandom(time(nullptr));
+#endif
     spdlog::set_level(spdlog::level::info);
 #else
     spdlog::set_level(spdlog::level::debug);
