@@ -6,21 +6,18 @@ layout(location = 0) out vec3 outColor;
 layout(location = 1) out float v_clip_w;
 
 layout(push_constant) uniform PushConstants {
-    mat4 model;
-    mat4 projection;
+    float model[5][5];
     // float projection[5][5];//有一部分图形被裁掉了
 } pc;
 
 layout(binding = 0) uniform UniformBuffer {
     mat4 view;
+    mat4 projection;
 } ubo;
 layout(set = 1, binding = 0, std430) readonly buffer vpUniformBuffer {
     float view[5][5];
     float projection[5][5];
 } vpubo;
-layout(set = 2, binding = 0, std430) readonly buffer mUniformBuffer {
-    float model[5][5];
-} mubo;
 void mat_vec_mul(float[5][5] m, float[5] v, out float[5] result) {
     result[0] = m[0][0]*v[0] + m[1][0]*v[1] + m[2][0]*v[2] + m[3][0]*v[3] + m[4][0]*v[4];
     result[1] = m[0][1]*v[0] + m[1][1]*v[1] + m[2][1]*v[2] + m[3][1]*v[3] + m[4][1]*v[4];
@@ -47,7 +44,7 @@ void mvp_transform(float[5][5]projection, float[5][5]view, float[5][5]model, out
 vec4 mvp_vec_transform(vec4 pos){
     float mvp[5][5];
     float point[5], inpos[5] = float[5](pos.x, pos.y, pos.z, pos.w, 1.0f);
-    mvp_transform(vpubo.projection, vpubo.view, mubo.model, mvp);
+    mvp_transform(vpubo.projection, vpubo.view, pc.model, mvp);
     mat_vec_mul(mvp, inpos, point);
     return vec4(point[0], point[1], point[2], point[3]) / point[4];
 }
@@ -56,7 +53,7 @@ void main() {
     // gl_PointSize = 1.0;
     vec4 point = mvp_vec_transform(inPos);
     v_clip_w = point.w;
-	gl_Position = pc.projection * ubo.view * pc.model * vec4(vec3(point), 1.0f);
+	gl_Position = ubo.projection * ubo.view * vec4(vec3(point), 1.0f);
 
    //  float w_norm = point.w * 0.5 + 0.5;
    // gl_Position.z = w_norm * gl_Position.w;

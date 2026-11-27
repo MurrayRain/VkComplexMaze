@@ -3,43 +3,38 @@
 #include <glm/glm.hpp>
 
 #include "../imgui/imgui.h"
-#include "../vulkan/pipeline.hpp"
-#include "../vulkan/primitive.hpp"
-#include "../vulkan/framework.hpp"
+#include "../vulkan/mesh.hpp"
+#include "../vulkan/image.hpp"
 #ifdef _MSC_VER
 #undef CreateFont
 #endif
 namespace vulkan{
     class ImGui{
-        //因为imgui确实需要一条不同的管线，所以这里需要一个管线对象
         struct{
+            vk::Pipeline pipeline;
             vk::PipelineLayout layout;
-            vulkan::pipeline::Graphics pipeline;
         }pipelines;
         vulkan::Image mFont;
+        uint32_t imageCount;
         vk::DescriptorSet mSet;
-        vulkan::Primitive mRect;
         vk::Sampler mFontSampler;
-        const vulkan::Device *mDevice;
+        std::vector<vulkan::Mesh>mRect;
         vk::DescriptorSetLayout mSetLayout;
-        vk::DeviceSize mBufferMemoryAlignment;
         void CreatePipelineLayout(vk::Device device);
         void SetupDescriptorSetLayout(vk::Device device);
-        void CreateFontsTexture(const vulkan::Device&device, vk::Queue graphics, const vulkan::Pool&pool);
-        // void CreateRect(const vulkan::Device&device, vk::DeviceSize index_size, vk::DeviceSize vertex_size);
-        // void CreateOrResizeBuffer(VulkanBuffer&buffer, size_t new_size, vk::BufferUsageFlagBits usage);
-        void SetupRenderState(vk::CommandBuffer command, ImDrawData* draw_data, int fb_width, int fb_height);
+        void CreateFontsTexture(vk::Device device, vma::Allocator allocator, vk::Queue graphics, vk::CommandPool pool);
+        void SetupRenderState(vk::CommandBuffer command, ImDrawData* draw_data, uint32_t currentFrame, int fb_width, int fb_height);
     public:
         ImGui(/* args */);
         ~ImGui();
-        void Cleanup();
-        void Setup(const vulkan::Device&device, const vulkan::Pool&pool);
+        void Cleanup(vk::Device device, vma::Allocator allocator);
+        void Setup(vk::Device device, uint32_t imageCount, vk::DescriptorPool pool);
 
-        void CreatePipeline(vk::Format color, vk::Format depth, vk::RenderPass renderPass, vk::PipelineCache cache = VK_NULL_HANDLE);
+        void CreatePipeline(vk::Device device, vk::Format swapchain, vk::Format depth, vk::RenderPass renderPass, vk::PipelineCache cache = VK_NULL_HANDLE, vk::SampleCountFlagBits sampleCount = vk::SampleCountFlagBits::e1);
 
-        void CreateFont(const char *font, vk::Queue graphics, const vulkan::Pool&pool);
+        void CreateFont(vk::Device device, vma::Allocator allocator, const std::string font, vk::Queue graphics, vk::CommandPool pool);
 
-        void RenderDrawData(vk::CommandBuffer command, ImDrawData* draw_data);
+        void RenderDrawData(vk::CommandBuffer command, vma::Allocator allocator, ImDrawData* draw_data);
     };
 }
 #endif

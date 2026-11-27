@@ -1,10 +1,8 @@
 #ifndef GRID_H
 #define GRID_H
-#include "mglm.hpp"
+#include <map>
 #include "glm/glm.hpp"
-#include "vulkan/primitive.hpp"
-//该宏作用:如果val比alignment小，则返回alignment，否则如果val大于alignment但小于alignment*2则返回alignment*2以此类推
-#define ALIGN(val, alignment)((val + alignment - 1) & ~(alignment - 1))
+#include "vulkan/mesh.hpp"
 struct Vertex {
     glm::vec4 pos;
     glm::vec3 color;
@@ -31,38 +29,38 @@ struct Vertex {
     }
 };
 class Grid{
-    vulkan::Primitive mGrid;
+    vulkan::Mesh mGrid;
 public:
     Grid(/* args */) = default;
     ~Grid() = default;
 
-    virtual void Cleanup(const vulkan::Device&device);
+    virtual void Cleanup(vk::Device device, vma::Allocator allocator);
 
-    virtual void Draw(vk::CommandBuffer command, vk::PipelineLayout layout);
+    virtual void Draw(vk::CommandBuffer command);
 
-    virtual void Update(const vulkan::Device&device, vk::Queue graphics, const vulkan::Pool&pool);
+    virtual void Update(vk::Device device, vma::Allocator allocator, vk::Queue graphics, vk::CommandPool pool);
 };
 class Tesseract{
-    vulkan::Primitive mEdge;
-    vulkan::Primitive mTesseract;
-    void CreateEdge(const vulkan::Device&device, vk::Queue graphics, const vulkan::Pool&pool);
-    void CreateTesseract(const vulkan::Device&device, vk::Queue graphics, const vulkan::Pool&pool);
+    vulkan::Mesh mEdge;
+    vulkan::Mesh mTesseract;
+    void CreateEdge(vk::Device device, vma::Allocator allocator, vk::Queue graphics, vk::CommandPool pool);
+    void CreateTesseract(vk::Device device, vma::Allocator allocator, vk::Queue graphics, vk::CommandPool pool);
 public:
     Tesseract(/* args */);
     ~Tesseract();
 
-    virtual void Cleanup(const vulkan::Device&device);
+    virtual void Cleanup(vk::Device device, vma::Allocator allocator);
 
-    virtual void Draw(vk::CommandBuffer command, vk::PipelineLayout layout);
-    virtual void DrawEdge(vk::CommandBuffer command, vk::PipelineLayout layout);
+    virtual void Draw(vk::CommandBuffer command);
+    virtual void DrawEdge(vk::CommandBuffer command);
 
-    virtual void Update(const vulkan::Device&device, vk::Queue graphics, const vulkan::Pool&pool);
+    virtual void Update(vk::Device device, vma::Allocator allocator, vk::Queue graphics, vk::CommandPool pool);
 
     inline void Bind(vk::CommandBuffer command)const noexcept{
-        mTesseract.Bind(command);
+        mTesseract.bind(command);
     }
     inline void Draw(vk::CommandBuffer command, uint32_t vertexOffset = 0)const noexcept{
-        mTesseract.Draw(command, vertexOffset);
+        mTesseract.draw(command, vertexOffset);
     }
 };
 

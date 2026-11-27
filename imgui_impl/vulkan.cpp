@@ -1,5 +1,7 @@
 #include <array>
 #include "vulkan.hpp"
+#include "../vulkan/pipeline.hpp"
+#include "../vulkan/framework.hpp"
 // backends/vulkan/glsl_shader.vert, compiled with:
 // # glslangValidator -V -x -o glsl_shader.vert.u32 glsl_shader.vert
 /*
@@ -102,13 +104,24 @@ static uint32_t __glsl_shader_frag_spv[] ={
     0x00000007,0x0000001d,0x00000012,0x0000001c,0x0003003e,0x00000009,0x0000001d,0x000100fd,
     0x00010038
 };
+// sRGB -> 线性空间（精确分段函数）
+static inline float ImGuiSrgbToLinear(float s) {
+    return (s <= 0.04045f) ? (s / 12.92f) : powf((s + 0.055f) / 1.055f, 2.4f);
+}
+
+// 对打包的 ImU32 顶点色做 RGB 线性化，alpha 保持不变
+static inline ImU32 ImGuiLinearizeVertexColor(ImU32 packed) {
+    ImVec4 c = ImGui::ColorConvertU32ToFloat4(packed);
+    c.x = ImGuiSrgbToLinear(c.x);
+    c.y = ImGuiSrgbToLinear(c.y);
+    c.z = ImGuiSrgbToLinear(c.z);
+    // c.w (alpha) 不转换
+    return ImGui::ColorConvertFloat4ToU32(c);
+}
 namespace vulkan{
     void ImGui::CreatePipelineLayout(vk::Device device){
-        vk::PipelineLayoutCreateInfo info = vulkan::pipeline::initializers::pipelineLayoutCreateInfo(1, 1);
-        vk::PushConstantRange pushConstantRange = vulkan::pipeline::initializers::pushConstantRange(vk::ShaderStageFlagBits::eVertex, sizeof(glm::vec2) * 2, 0);
-        info.pSetLayouts = &mSetLayout;
-        info.pPushConstantRanges = &pushConstantRange;
-        pipelines.layout = device.createPipelineLayout(info);
+        auto pc = vk::PushConstantRange(vk::ShaderStageFlagBits::eVertex, 0, sizeof(glm::vec2) * 2);
+        pipelines.layout = device.createPipelineLayout(vk::PipelineLayoutCreateInfo({}, mSetLayout, pc));
     }
     void ImGui::SetupDescriptorSetLayout(vk::Device device){
         std::array bindings = {
@@ -116,27 +129,23 @@ namespace vulkan{
         };
         mSetLayout = device.createDescriptorSetLayout(vk::DescriptorSetLayoutCreateInfo({}, bindings));
     }
-    void ImGui::CreateFontsTexture(const vulkan::Device&device, vk::Queue graphics, const vulkan::Pool&pool){
+    void ImGui::CreateFontsTexture(vk::Device device, vma::Allocator allocator, vk::Queue graphics, vk::CommandPool pool){
         ImGuiIO& io = ::ImGui::GetIO();
 
         unsigned char* pixels;
         int width, height;
         io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
-        
-        vk::Extent3D size;
-        size.depth = 1;
-        size.width = width;
-        size.height = height;
-        mFont.Create(device, size, vk::ImageUsageFlagBits::eTransferDst|vk::ImageUsageFlagBits::eSampled, vk::Format::eR8G8B8A8Unorm);
-        mFont.CreateView(device);
-        mFont.Copy(device, pixels, 1, graphics, pool);
+
+        vulkan::ImageBuilder builder(device, allocator, width, height, vk::ImageUsageFlagBits::eTransferDst|vk::ImageUsageFlagBits::eSampled, vk::Format::eR8G8B8A8Srgb);
+        mFont = builder.need_view().build();
+        mFont.copy(device, allocator, pixels, 1, graphics, pool);
 
         io.Fonts->ClearTexData();
     }
-    void ImGui::SetupRenderState(vk::CommandBuffer command, ImDrawData *draw_data, int fb_width, int fb_height){
+    void ImGui::SetupRenderState(vk::CommandBuffer command, ImDrawData *draw_data, uint32_t currentFrame, int fb_width, int fb_height){
         command.bindPipeline(vk::PipelineBindPoint::eGraphics, pipelines.pipeline);
         // Bind Vertex And Index Buffer:
-        mRect.Bind(command);
+        mRect[currentFrame].bind(command);
 
         // Setup viewport:
         vk::Viewport viewport = {};
@@ -169,78 +178,70 @@ namespace vulkan{
     ImGui::~ImGui(){
     }
 
-    void ImGui::Cleanup(){
-        mRect.Destroy(*mDevice);
-        mFont.Destroy(*mDevice);
-        vk::Device dev = *mDevice;
-        dev.destroySampler(mFontSampler);
-        dev.destroyPipeline(pipelines.pipeline);
-        dev.destroyPipelineLayout(pipelines.layout);
-        dev.destroyDescriptorSetLayout(mSetLayout);
+    void ImGui::Cleanup(vk::Device device, vma::Allocator allocator){
+        mFont.destroy(device, allocator);
+        device.destroySampler(mFontSampler);
+        device.destroyPipeline(pipelines.pipeline);
+        device.destroyPipelineLayout(pipelines.layout);
+        device.destroyDescriptorSetLayout(mSetLayout);
+        for (auto&rect:mRect){
+            rect.destroy(allocator);
+        }
     }
 
-    void ImGui::Setup(const vulkan::Device&device, const vulkan::Pool&pool){
-        mDevice = &device;
-        mBufferMemoryAlignment = 256;
+    void ImGui::Setup(vk::Device device, uint32_t imageCount, vk::DescriptorPool pool){
+        mRect.resize(imageCount);
+        this->imageCount = imageCount;
         mFontSampler = vulkan::framework::CreateTextureSampler(device);
         SetupDescriptorSetLayout(device);
-        mSet = pool.AllocateDescriptorSets(device, {mSetLayout})[0];
+        mSet = device.allocateDescriptorSets(vk::DescriptorSetAllocateInfo(pool, {mSetLayout}))[0];
     }
     
-    void ImGui::CreatePipeline(vk::Format color, vk::Format depth, vk::RenderPass renderPass, vk::PipelineCache cache){
-        CreatePipelineLayout(*mDevice);
+    void ImGui::CreatePipeline(vk::Device device, vk::Format swapchain, vk::Format depth, vk::RenderPass renderPass, vk::PipelineCache cache, vk::SampleCountFlagBits sampleCount){
+        CreatePipelineLayout(device);
 
-        pipelines.pipeline.PushColorBlendAttachmentState();
+        vulkan::PipelineBuilder builder(device, pipelines.layout, cache);
 
-        pipelines.pipeline.SetRenderPass(renderPass);
-
-        pipelines.pipeline.EnableColorBlend();
-        pipelines.pipeline.SetDepthFormat(depth);
-        pipelines.pipeline.PushColorFormat(color);
-        pipelines.pipeline.PushDynamicState(vk::DynamicState::eScissor);
-        pipelines.pipeline.PushDynamicState(vk::DynamicState::eViewport);
-
-        pipelines.pipeline.SetCullMode(vk::CullModeFlagBits::eNone);
-
-        pipelines.pipeline.PushShaders(*mDevice, vk::ShaderStageFlagBits::eVertex, __glsl_shader_vert_spv, sizeof(__glsl_shader_vert_spv));
-        pipelines.pipeline.PushShaders(*mDevice, vk::ShaderStageFlagBits::eFragment, __glsl_shader_frag_spv, sizeof(__glsl_shader_frag_spv));
-
-        pipelines.pipeline.SetColorBlendOp(vk::BlendOp::eAdd);
-        pipelines.pipeline.SetAlphaBlendOp(vk::BlendOp::eAdd);
-        pipelines.pipeline.SetSrcAlphaBlendFactor(vk::BlendFactor::eOne);
-        pipelines.pipeline.SetSrcColorBlendFactor(vk::BlendFactor::eSrcAlpha);
-        pipelines.pipeline.SetDstAlphaBlendFactor(vk::BlendFactor::eOneMinusSrcAlpha);
-        pipelines.pipeline.SetDstColorBlendFactor(vk::BlendFactor::eOneMinusSrcAlpha);
-
-        pipelines.pipeline.PushVertexInputBindingDescription(0, sizeof(ImDrawVert));
-
-        pipelines.pipeline.PushVertInputAttributeDescription(0, vk::Format::eR32G32Sfloat, IM_OFFSETOF(ImDrawVert, pos));
-        pipelines.pipeline.PushVertInputAttributeDescription(1, vk::Format::eR32G32Sfloat, IM_OFFSETOF(ImDrawVert, uv));
-        pipelines.pipeline.PushVertInputAttributeDescription(2, vk::Format::eR8G8B8A8Unorm, IM_OFFSETOF(ImDrawVert, col));
-
-        pipelines.pipeline.Create(*mDevice, pipelines.layout, cache);
+        
+        auto result = builder.set_render_pass(renderPass)
+            .enable_color_blend()
+            .set_multi_sample_count(sampleCount)
+            .enable_dynamic_rendering(swapchain, depth)
+            .add_dynamic_state(vk::DynamicState::eScissor).add_dynamic_state(vk::DynamicState::eViewport)
+            .add_vertex_shader(__glsl_shader_vert_spv, sizeof(__glsl_shader_vert_spv))
+            .add_fragment_shader(__glsl_shader_frag_spv, sizeof(__glsl_shader_frag_spv))
+            .add_vertex_input_binding(0, sizeof(ImDrawVert))
+            .add_vert_input_attribute(0, vk::Format::eR32G32Sfloat, IM_OFFSETOF(ImDrawVert, pos))
+            .add_vert_input_attribute(1, vk::Format::eR32G32Sfloat, IM_OFFSETOF(ImDrawVert, uv))
+            .add_vert_input_attribute(2, vk::Format::eR8G8B8A8Unorm, IM_OFFSETOF(ImDrawVert, col)).build();
+        if(result.result == vk::Result::eSuccess){
+            pipelines.pipeline = result.value;
+        }
+        // else{
+        //     VK_CHECK_LOG(result.result);
+        // }
     }
-    void ImGui::CreateFont(const char *font, vk::Queue graphics, const vulkan::Pool&pool){
-        if(mFont.GetImage() != VK_NULL_HANDLE){
-            mFont.Destroy(*mDevice);
+    void ImGui::CreateFont(vk::Device device, vma::Allocator allocator, const std::string font, vk::Queue graphics, vk::CommandPool pool){
+        if(mFont.image != VK_NULL_HANDLE){
+            mFont.destroy(device, allocator);
         }
 
         ImGuiIO&io = ::ImGui::GetIO();
         io.Fonts->Clear();
-        io.Fonts->AddFontFromFileTTF(font, 20, NULL, io.Fonts->GetGlyphRangesChineseFull());
+        io.Fonts->AddFontFromFileTTF(font.c_str(), 20, NULL, io.Fonts->GetGlyphRangesChineseFull());
 
-        CreateFontsTexture(*mDevice, graphics, pool);
+        CreateFontsTexture(device, allocator, graphics, pool);
 
         std::vector bindings = {
             vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment)
         };
-        vulkan::framework::UpdateDescriptorSets(*mDevice, bindings, {}, { mFont }, mSet, mFontSampler);
+        vulkan::framework::UpdateDescriptorSets(device, bindings, {}, { mFont }, mSet, mFontSampler);
 
         // Store our identifier
         io.Fonts->SetTexID((ImTextureID)(VkDescriptorSet)mSet);
     }
-
-    void ImGui::RenderDrawData(vk::CommandBuffer command, ImDrawData *draw_data){
+    void ImGui::RenderDrawData(vk::CommandBuffer command, vma::Allocator allocator, ImDrawData *draw_data){
+        static uint32_t currentFrame;
         // Avoid rendering when minimized, scale coordinates for retina displays (screen coordinates != framebuffer coordinates)
         int fb_width = (int)(draw_data->DisplaySize.x * draw_data->FramebufferScale.x);
         int fb_height = (int)(draw_data->DisplaySize.y * draw_data->FramebufferScale.y);
@@ -251,13 +252,24 @@ namespace vulkan{
             // Create or resize the vertex/index buffers
             size_t vertex_size = draw_data->TotalVtxCount * sizeof(ImDrawVert);
             size_t index_size = draw_data->TotalIdxCount * sizeof(ImDrawIdx);
-            if(!mRect.IsVaildIndex() || index_size != mRect.GetIndexSize())
-                mRect.CreateIndexBuffer(*mDevice, index_size, true, sizeof(ImDrawIdx) == 2 ? vk::IndexType::eUint16 : vk::IndexType::eUint32);
-            if(!mRect.IsVaildVertex() || vertex_size != mRect.GetVertexSize())
-                mRect.CreateVertexBuffer(*mDevice, vertex_size, 0, true);
+            auto&rect = mRect[currentFrame];
+            if(rect.index == VK_NULL_HANDLE || index_size > rect.index.size){
+                allocator.destroyBuffer(rect.index.buffer, rect.index.allocation);
+                vulkan::BufferBuilder builder(allocator, index_size, vk::BufferUsageFlagBits::eIndexBuffer);
+                rect.index = builder.set_memory_usage(vma::MemoryUsage::eCpuToGpu).build();
+            }
+            if(rect.vertex == VK_NULL_HANDLE || vertex_size > rect.vertex.size){
+                allocator.destroyBuffer(rect.vertex.buffer, rect.vertex.allocation);
+                vulkan::BufferBuilder builder(allocator, vertex_size, vk::BufferUsageFlagBits::eVertexBuffer);
+                rect.vertex = builder.set_memory_usage(vma::MemoryUsage::eCpuToGpu).build();
+            }
             // Upload vertex/index data into a single contiguous GPU buffer
-            ImDrawIdx* idx_dst = (ImDrawIdx*)mRect.MapMemoryIndex(*mDevice);
-            ImDrawVert* vtx_dst = (ImDrawVert*)mRect.MapMemoryVertex(*mDevice);
+            ImDrawIdx* idx_dst;
+            ImDrawVert* vtx_dst;
+            allocator.mapMemory(rect.index.allocation, (void **)&idx_dst);
+            allocator.mapMemory(rect.vertex.allocation, (void **)&vtx_dst);
+            ImDrawVert* vtx_dst_begin = vtx_dst;
+
             for (int n = 0; n < draw_data->CmdListsCount; n++){
                 const ImDrawList* cmd_list = draw_data->CmdLists[n];
                 memcpy(vtx_dst, cmd_list->VtxBuffer.Data, cmd_list->VtxBuffer.Size * sizeof(ImDrawVert));
@@ -265,13 +277,21 @@ namespace vulkan{
                 vtx_dst += cmd_list->VtxBuffer.Size;
                 idx_dst += cmd_list->IdxBuffer.Size;
             }
-            mRect.FlushMappedMemoryRanges(*mDevice);
-            mRect.UnMapMemoryIndex(*mDevice);
-            mRect.UnMapMemoryVertex(*mDevice);
+
+            // 顶点颜色 sRGB -> Linear
+            // 用于抵消 _SRGB 帧缓冲区对片元着色器输出的自动编码，避免双重伽马导致控件发白。
+            // 只转换 RGB，保留 alpha。
+            for (int i = 0; i < draw_data->TotalVtxCount; i++) {
+                vtx_dst_begin[i].col = ImGuiLinearizeVertexColor(vtx_dst_begin[i].col);
+            }
+            allocator.flushAllocation(rect.index.allocation, 0, VK_WHOLE_SIZE);
+            allocator.flushAllocation(rect.vertex.allocation, 0, VK_WHOLE_SIZE);
+            allocator.unmapMemory(rect.index.allocation);
+            allocator.unmapMemory(rect.vertex.allocation);
         }
 
         // Setup desired Vulkan state
-        SetupRenderState(command, draw_data, fb_width, fb_height);
+        SetupRenderState(command, draw_data, currentFrame, fb_width, fb_height);
 
         // Will project scissor/clipping rectangles into framebuffer space
         ImVec2 clip_off = draw_data->DisplayPos;         // (0,0) unless using multi-viewports
@@ -289,7 +309,7 @@ namespace vulkan{
                     // User callback, registered via ImDrawList::AddCallback()
                     // (ImDrawCallback_ResetRenderState is a special callback value used by the user to request the renderer to reset render state.)
                     if (pcmd->UserCallback == ImDrawCallback_ResetRenderState)
-                        SetupRenderState(command, draw_data, fb_width, fb_height);
+                        SetupRenderState(command, draw_data, currentFrame, fb_width, fb_height);
                     else
                         pcmd->UserCallback(cmd_list, pcmd);
                 }
@@ -315,20 +335,20 @@ namespace vulkan{
                     command.setScissor(0, 1, &scissor);
 
                     // Bind DescriptorSet with font or user texture
-                    VkDescriptorSet desc_set[1] = { (VkDescriptorSet)pcmd->TextureId };
+                    vk::DescriptorSet desc_set = (vk::DescriptorSet)(VkDescriptorSet)pcmd->TextureId;
                     if (sizeof(ImTextureID) < sizeof(ImU64)){
                         // We don't support texture switches if ImTextureID hasn't been redefined to be 64-bit. Do a flaky check that other textures haven't been used.
                         IM_ASSERT(pcmd->TextureId == (ImTextureID)(VkDescriptorSet)mSet);
-                        desc_set[0] = mSet;
+                        desc_set = mSet;
                     }
                     /*
                         使用推送描述符集则不需要每次都创建一个描述符集。
                         只需要图片的view
                     */
-                    vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines.layout, 0, 1, desc_set, 0, NULL);
+                    command.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelines.layout, 0, desc_set, {});
 
                     // Draw
-                    vkCmdDrawIndexed(command, pcmd->ElemCount, 1, pcmd->IdxOffset + global_idx_offset, pcmd->VtxOffset + global_vtx_offset, 0);
+                    command.drawIndexed(pcmd->ElemCount, 1, pcmd->IdxOffset + global_idx_offset, pcmd->VtxOffset + global_vtx_offset, 0);
                 }
             }
             global_idx_offset += cmd_list->IdxBuffer.Size;
@@ -342,7 +362,116 @@ namespace vulkan{
         // If you use VK_DYNAMIC_STATE_VIEWPORT or VK_DYNAMIC_STATE_SCISSOR you are responsible for setting the values before rendering.
         // In theory we should aim to backup/restore those values but I am not sure this is possible.
         // We perform a call to vkCmdSetScissor() to set back a full viewport which is likely to fix things for 99% users but technically this is not perfect. (See github #4644)
-        VkRect2D scissor = { { 0, 0 }, { (uint32_t)fb_width, (uint32_t)fb_height } };
-        vkCmdSetScissor(command, 0, 1, &scissor);
+        command.setScissor(0, vk::Rect2D({}, vk::Extent2D((uint32_t)fb_width, (uint32_t)fb_height)));
+
+        currentFrame = (currentFrame + 1) % imageCount;
     }
+    // void ImGui::RenderDrawData(vk::CommandBuffer command, vma::Allocator allocator, ImDrawData *draw_data){
+    //     static uint32_t currentFrame;
+    //     // Avoid rendering when minimized, scale coordinates for retina displays (screen coordinates != framebuffer coordinates)
+    //     int fb_width = (int)(draw_data->DisplaySize.x * draw_data->FramebufferScale.x);
+    //     int fb_height = (int)(draw_data->DisplaySize.y * draw_data->FramebufferScale.y);
+    //     if (fb_width <= 0 || fb_height <= 0)
+    //         return;
+    //     if (draw_data->TotalVtxCount > 0){
+    //         // Create or resize the vertex/index buffers
+    //         size_t vertex_size = draw_data->TotalVtxCount * sizeof(ImDrawVert);
+    //         size_t index_size = draw_data->TotalIdxCount * sizeof(ImDrawIdx);
+    //         auto&rect = mRect[currentFrame];
+    //         if(!rect.IsVaildIndex() || index_size > rect.GetIndexSize())
+    //             rect.CreateIndexBuffer(allocator, index_size, true, sizeof(ImDrawIdx) == 2 ? vk::IndexType::eUint16 : vk::IndexType::eUint32);
+    //         if(!rect.IsVaildVertex() || vertex_size > rect.GetVertexSize())
+    //             rect.CreateVertexBuffer(allocator, vertex_size, 0, true);
+    //         // Upload vertex/index data into a single contiguous GPU buffer
+    //         ImDrawIdx* idx_dst = (ImDrawIdx*)rect.MapMemoryIndex(allocator);
+    //         ImDrawVert* vtx_dst = (ImDrawVert*)rect.MapMemoryVertex(allocator);
+    //         for (int n = 0; n < draw_data->CmdListsCount; n++){
+    //             const ImDrawList* cmd_list = draw_data->CmdLists[n];
+    //             memcpy(vtx_dst, cmd_list->VtxBuffer.Data, cmd_list->VtxBuffer.Size * sizeof(ImDrawVert));
+    //             memcpy(idx_dst, cmd_list->IdxBuffer.Data, cmd_list->IdxBuffer.Size * sizeof(ImDrawIdx));
+    //             vtx_dst += cmd_list->VtxBuffer.Size;
+    //             idx_dst += cmd_list->IdxBuffer.Size;
+    //         }
+    //         rect.FlushMappedMemoryRanges(allocator);
+    //         rect.UnMapMemoryIndex(allocator);
+    //         rect.UnMapMemoryVertex(allocator);
+    //     }
+
+    //     // Setup desired Vulkan state
+    //     SetupRenderState(command, draw_data, currentFrame, fb_width, fb_height);
+
+    //     // Will project scissor/clipping rectangles into framebuffer space
+    //     ImVec2 clip_off = draw_data->DisplayPos;         // (0,0) unless using multi-viewports
+    //     ImVec2 clip_scale = draw_data->FramebufferScale; // (1,1) unless using retina display which are often (2,2)
+
+    //     // Render command lists
+    //     // (Because we merged all buffers into a single one, we maintain our own offset into them)
+    //     int global_vtx_offset = 0;
+    //     int global_idx_offset = 0;
+    //     for (int n = 0; n < draw_data->CmdListsCount; n++){
+    //         const ImDrawList* cmd_list = draw_data->CmdLists[n];
+    //         for (int cmd_i = 0; cmd_i < cmd_list->CmdBuffer.Size; cmd_i++){
+    //             const ImDrawCmd* pcmd = &cmd_list->CmdBuffer[cmd_i];
+    //             if (pcmd->UserCallback != NULL){
+    //                 // User callback, registered via ImDrawList::AddCallback()
+    //                 // (ImDrawCallback_ResetRenderState is a special callback value used by the user to request the renderer to reset render state.)
+    //                 if (pcmd->UserCallback == ImDrawCallback_ResetRenderState)
+    //                     SetupRenderState(command, draw_data, currentFrame, fb_width, fb_height);
+    //                 else
+    //                     pcmd->UserCallback(cmd_list, pcmd);
+    //             }
+    //             else{
+    //                 // Project scissor/clipping rectangles into framebuffer space
+    //                 ImVec2 clip_min((pcmd->ClipRect.x - clip_off.x) * clip_scale.x, (pcmd->ClipRect.y - clip_off.y) * clip_scale.y);
+    //                 ImVec2 clip_max((pcmd->ClipRect.z - clip_off.x) * clip_scale.x, (pcmd->ClipRect.w - clip_off.y) * clip_scale.y);
+
+    //                 // Clamp to viewport as vkCmdSetScissor() won't accept values that are off bounds
+    //                 if (clip_min.x < 0.0f) { clip_min.x = 0.0f; }
+    //                 if (clip_min.y < 0.0f) { clip_min.y = 0.0f; }
+    //                 if (clip_max.x > fb_width) { clip_max.x = (float)fb_width; }
+    //                 if (clip_max.y > fb_height) { clip_max.y = (float)fb_height; }
+    //                 if (clip_max.x <= clip_min.x || clip_max.y <= clip_min.y)
+    //                     continue;
+
+    //                 // Apply scissor/clipping rectangle
+    //                 vk::Rect2D scissor;
+    //                 scissor.offset.x = (int32_t)(clip_min.x);
+    //                 scissor.offset.y = (int32_t)(clip_min.y);
+    //                 scissor.extent.width = (uint32_t)(clip_max.x - clip_min.x);
+    //                 scissor.extent.height = (uint32_t)(clip_max.y - clip_min.y);
+    //                 command.setScissor(0, 1, &scissor);
+
+    //                 // Bind DescriptorSet with font or user texture
+    //                 VkDescriptorSet desc_set[1] = { (VkDescriptorSet)pcmd->TextureId };
+    //                 if (sizeof(ImTextureID) < sizeof(ImU64)){
+    //                     // We don't support texture switches if ImTextureID hasn't been redefined to be 64-bit. Do a flaky check that other textures haven't been used.
+    //                     IM_ASSERT(pcmd->TextureId == (ImTextureID)(VkDescriptorSet)mSet);
+    //                     desc_set[0] = mSet;
+    //                 }
+    //                 /*
+    //                     使用推送描述符集则不需要每次都创建一个描述符集。
+    //                     只需要图片的view
+    //                 */
+    //                 vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines.layout, 0, 1, desc_set, 0, NULL);
+
+    //                 // Draw
+    //                 vkCmdDrawIndexed(command, pcmd->ElemCount, 1, pcmd->IdxOffset + global_idx_offset, pcmd->VtxOffset + global_vtx_offset, 0);
+    //             }
+    //         }
+    //         global_idx_offset += cmd_list->IdxBuffer.Size;
+    //         global_vtx_offset += cmd_list->VtxBuffer.Size;
+    //     }
+
+    //     // Note: at this point both vkCmdSetViewport() and vkCmdSetScissor() have been called.
+    //     // Our last values will leak into user/application rendering IF:
+    //     // - Your app uses a pipeline with VK_DYNAMIC_STATE_VIEWPORT or VK_DYNAMIC_STATE_SCISSOR dynamic state
+    //     // - And you forgot to call vkCmdSetViewport() and vkCmdSetScissor() yourself to explicitely set that state.
+    //     // If you use VK_DYNAMIC_STATE_VIEWPORT or VK_DYNAMIC_STATE_SCISSOR you are responsible for setting the values before rendering.
+    //     // In theory we should aim to backup/restore those values but I am not sure this is possible.
+    //     // We perform a call to vkCmdSetScissor() to set back a full viewport which is likely to fix things for 99% users but technically this is not perfect. (See github #4644)
+    //     VkRect2D scissor = { { 0, 0 }, { (uint32_t)fb_width, (uint32_t)fb_height } };
+    //     vkCmdSetScissor(command, 0, 1, &scissor);
+
+    //     currentFrame = (currentFrame + 1) % imageCount;
+    // }
 }

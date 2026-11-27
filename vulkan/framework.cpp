@@ -40,102 +40,99 @@ const char *cvmx_chip_type_to_string(vk::Result type){
 namespace vulkan{
     namespace framework{
         vk::Sampler CreateTextureSampler(vk::Device device, vk::SamplerAddressMode addressMode, vk::Filter filter){
-            vk::SamplerCreateInfo createInfo = {};
-            createInfo.sType = vk::StructureType::eSamplerCreateInfo;
-            createInfo.magFilter = filter;
-            createInfo.minFilter = filter;
-            createInfo.addressModeU = addressMode;
-            createInfo.addressModeV = addressMode;
-            createInfo.addressModeW = addressMode;
-            createInfo.anisotropyEnable = VK_TRUE;
-            createInfo.maxAnisotropy = 16;
-            createInfo.borderColor = vk::BorderColor::eIntOpaqueBlack;
-            // createInfo.unnormalizedCoordinates = VK_FALSE;
-            // createInfo.compareEnable = VK_FALSE;
-            createInfo.compareOp = vk::CompareOp::eAlways;
-            createInfo.mipmapMode = vk::SamplerMipmapMode::eLinear;
-            return device.createSampler(createInfo);
+            return device.createSampler(vk::SamplerCreateInfo({}, filter, filter, vk::SamplerMipmapMode::eLinear, addressMode, addressMode, addressMode, 0, vk::False, 16, vk::False, vk::CompareOp::eAlways));
         }
-        void BeginCommands(vk::CommandBuffer command, vk::CommandBufferUsageFlags flags, vk::CommandBufferInheritanceInfo*inheritanceInfo){
-            vk::CommandBufferBeginInfo beginInfo = {};
-            beginInfo.sType = vk::StructureType::eCommandBufferBeginInfo;
-            beginInfo.flags = flags;
-            beginInfo.pInheritanceInfo = inheritanceInfo;
-
-            command.begin(beginInfo);
+        vk::CommandBuffer BeginSingleTimeCommands(vk::Device device, const vk::CommandPool&pool){
+            auto commands = device.allocateCommandBuffers(vk::CommandBufferAllocateInfo(pool, vk::CommandBufferLevel::ePrimary, 1))[0];
+            commands.begin(vk::CommandBufferBeginInfo(vk::CommandBufferUsageFlagBits::eOneTimeSubmit));
+            return commands;
         }
-        vk::CommandBuffer BeginSingleTimeCommands(vk::Device device, const Pool&pool){
-            vk::CommandBuffer command = pool.AllocateCommandBuffers(device);
-            BeginCommands(command, vk::CommandBufferUsageFlagBits::eOneTimeSubmit);
-            return command;
-        }
-        void EndSingleTimeCommands(vk::CommandBuffer command, vk::Queue queue, vk::Device device, const Pool&pool){
+        void EndSingleTimeCommands(vk::CommandBuffer command, vk::Queue queue, vk::Device device, const vk::CommandPool&pool){
             command.end();
             
-            vk::SubmitInfo submitInfo = {};
-            submitInfo.sType = vk::StructureType::eSubmitInfo;
-            submitInfo.commandBufferCount = 1;
-            submitInfo.pCommandBuffers = &command;
+            vk::Fence fence = device.createFence(vk::FenceCreateInfo());
+            queue.submit(vk::SubmitInfo({}, {}, {command}), fence);
 
-            queue.submit(submitInfo);
-            queue.waitIdle();
-
-            pool.FreeCommandBuffers(device, command);
+            device.waitForFences(fence, vk::True, UINT64_MAX);
+            device.destroyFence(fence);
+            
+            device.freeCommandBuffers(pool, command);
         }
-        void BeginRenderPass(vk::CommandBuffer command, vk::Framebuffer frame, vk::RenderPass renderPass, const vk::Extent2D&windowSize, const vk::ClearColorValue&clear){
-            std::vector<vk::ClearValue> clearValues(3);
-            clearValues[0].color = clear;
-            clearValues[1].depthStencil =  vk::ClearDepthStencilValue(1.0f, 0);
-            vk::RenderPassBeginInfo info = {};
-            info.sType = vk::StructureType::eRenderPassBeginInfo;
-            info.framebuffer = frame;
-            info.renderPass = renderPass;
-            info.pClearValues = clearValues.data();
-            info.clearValueCount = clearValues.size();
-            info.renderArea = { 0, 0, windowSize.width, windowSize.height };
-            command.beginRenderPass(info,vk::SubpassContents::eInline);
+        void BeginRenderPassForShadow(vk::CommandBuffer command, vk::Framebuffer frame, vk::RenderPass renderPass, const vk::Extent2D&windowSize, vk::SubpassContents contents){
+            std::vector<vk::ClearValue> clearValues = { vk::ClearDepthStencilValue(1.0f, 0) };
+            command.beginRenderPass(vk::RenderPassBeginInfo(renderPass, frame, vk::Rect2D({}, windowSize), clearValues), contents);
         }
-        void BeginRendering(vk::CommandBuffer command, const std::vector<Image*>&color, Image&depth, const vk::Extent2D&windowSize, const vk::ClearColorValue&clear, vk::RenderingFlags flags){
-            for (auto&it:color){
-                it->SetLayout(command, vk::ImageLayout::eColorAttachmentOptimal, vk::PipelineStageFlagBits::eColorAttachmentOutput, vk::AccessFlagBits::eColorAttachmentWrite);
-            }
-            depth.SetLayout(command, vk::ImageLayout::eDepthStencilAttachmentOptimal, vk::PipelineStageFlagBits::eEarlyFragmentTests, vk::AccessFlagBits::eDepthStencilAttachmentWrite);
-            std::vector<vk::RenderingAttachmentInfo>colorAttachment(color.size());
-            for(uint32_t i = 0; i < colorAttachment.size(); ++i){
-                colorAttachment[i].imageView = color[i]->GetView();
-                colorAttachment[i].imageLayout = vk::ImageLayout::eColorAttachmentOptimal;
-                colorAttachment[i].loadOp = vk::AttachmentLoadOp::eClear;
-                colorAttachment[i].storeOp = vk::AttachmentStoreOp::eStore;
-                colorAttachment[i].clearValue.color = clear;
-            }
-            vk::RenderingAttachmentInfo depthAttachment = {};
-            depthAttachment.imageView = depth.GetView();
-            depthAttachment.imageLayout = vk::ImageLayout::eDepthStencilAttachmentOptimal;
-            depthAttachment.loadOp = vk::AttachmentLoadOp::eClear;
-            depthAttachment.storeOp = vk::AttachmentStoreOp::eStore;
-            depthAttachment.clearValue.depthStencil.depth = 1.0f;
-
-            vk::RenderingInfo renderingInfo = {};
-            renderingInfo.flags = flags;
-            renderingInfo.layerCount = 1;
-            renderingInfo.pDepthAttachment = &depthAttachment;
-            renderingInfo.pColorAttachments = colorAttachment.data();
-            renderingInfo.colorAttachmentCount = colorAttachment.size();
-            renderingInfo.renderArea.setOffset(vk::Offset2D());
-            renderingInfo.renderArea.setExtent(windowSize);
-            command.beginRendering(&renderingInfo);
+        void BeginRenderPass(vk::CommandBuffer command, vk::Framebuffer frame, vk::RenderPass renderPass, const vk::Extent2D&windowSize, vk::SubpassContents contents, const vk::ClearColorValue&clear){
+            std::vector<vk::ClearValue> clearValues = { clear, vk::ClearDepthStencilValue(1.0f, 0) };
+            command.beginRenderPass(vk::RenderPassBeginInfo(renderPass, frame, vk::Rect2D({}, windowSize), clearValues), contents);
         }
-        void EndRendering(vk::CommandBuffer command, Image&color){
-            std::vector<Image*>colorattach(1);
-            colorattach[0] = &color;
-            EndRendering(command, colorattach);
+        void BeginRenderPassForMSAA(vk::CommandBuffer command, vk::Framebuffer frame, vk::RenderPass renderPass, const vk::Extent2D&windowSize, vk::SubpassContents contents, const vk::ClearColorValue&clear){
+            std::vector<vk::ClearValue> clearValues = { clear, clear, vk::ClearDepthStencilValue(1.0f, 0) };
+            // std::vector<vk::ClearValue> clearValues(3);
+            // clearValues[0] = clear;
+            // clearValues[1] = clear;
+            // clearValues[2] = vk::ClearDepthStencilValue(1.0f, 0);
+            command.beginRenderPass(vk::RenderPassBeginInfo(renderPass, frame, vk::Rect2D({}, windowSize), clearValues), contents);
         }
-
-        void EndRendering(vk::CommandBuffer command, const std::vector<Image*>&color){
+        void BeginRendering(vk::CommandBuffer command, Image &depth, const vk::Extent2D &windowSize, vk::RenderingFlags flags){
+            vk::ClearValue clearValues = vk::ClearDepthStencilValue(1.0f, 0);
+            depth.set_layout(command, vk::ImageLayout::eDepthStencilAttachmentOptimal, vk::PipelineStageFlagBits::eEarlyFragmentTests, vk::AccessFlagBits::eDepthStencilAttachmentWrite);
+            vk::RenderingAttachmentInfo depthAttachment = vk::RenderingAttachmentInfo(depth.view, depth.layout,
+                vk::ResolveModeFlagBits::eNone, {}, vk::ImageLayout::eUndefined, vk::AttachmentLoadOp::eClear, vk::AttachmentStoreOp::eDontCare, clearValues);
+            command.beginRendering(vk::RenderingInfo(flags, vk::Rect2D({}, windowSize), 1, {}, {}, &depthAttachment));
+        }
+        void BeginRendering(vk::CommandBuffer command, Image &swapchain, Image &depth, const vk::Extent2D &windowSize, const vk::ClearColorValue &clear, vk::RenderingFlags flags){
+            std::vector<vk::ClearValue> clearValues = { clear, vk::ClearDepthStencilValue(1.0f, 0) };
+            swapchain.set_layout(command, vk::ImageLayout::eColorAttachmentOptimal, vk::PipelineStageFlagBits::eColorAttachmentOutput, vk::AccessFlagBits::eColorAttachmentWrite);
+            depth.set_layout(command, vk::ImageLayout::eDepthStencilAttachmentOptimal, vk::PipelineStageFlagBits::eEarlyFragmentTests, vk::AccessFlagBits::eDepthStencilAttachmentWrite);
+            // std::vector<vk::RenderingAttachmentInfo>colorAttachment(swapchain.size());//多重渲染目标
+            // for(uint32_t i = 0; i < colorAttachment.size(); ++i){
+            //     colorAttachment[i].imageView = swapchain[i].view;
+            //     colorAttachment[i].imageLayout = vk::ImageLayout::eColorAttachmentOptimal;
+            //     colorAttachment[i].loadOp = vk::AttachmentLoadOp::eClear;
+            //     colorAttachment[i].storeOp = vk::AttachmentStoreOp::eStore;
+            //     colorAttachment[i].clearValue.color = clear;
+            // }
+            vk::RenderingAttachmentInfo depthAttachment = vk::RenderingAttachmentInfo(depth.view, depth.layout,
+                vk::ResolveModeFlagBits::eNone, {}, vk::ImageLayout::eUndefined, vk::AttachmentLoadOp::eClear, vk::AttachmentStoreOp::eDontCare, clearValues[1]);
+            vk::RenderingAttachmentInfo colorAttachment = vk::RenderingAttachmentInfo(swapchain.view, swapchain.layout,
+                vk::ResolveModeFlagBits::eNone, {}, vk::ImageLayout::eUndefined, vk::AttachmentLoadOp::eClear, vk::AttachmentStoreOp::eDontCare, clearValues[0]);
+            command.beginRendering(vk::RenderingInfo(flags, vk::Rect2D({}, windowSize), 1, {}, colorAttachment, &depthAttachment));
+        }
+        void BeginRendering(vk::CommandBuffer command, Image &swapchain, Image &multiSampled, Image &depth, const vk::Extent2D &windowSize, const vk::ClearColorValue &clear, vk::RenderingFlags flags){
+            std::vector<vk::ClearValue> clearValues = { clear, vk::ClearDepthStencilValue(1.0f, 0) };
+            swapchain.set_layout(command, vk::ImageLayout::eColorAttachmentOptimal, vk::PipelineStageFlagBits::eColorAttachmentOutput, vk::AccessFlagBits::eColorAttachmentWrite);
+            depth.set_layout(command, vk::ImageLayout::eDepthStencilAttachmentOptimal, vk::PipelineStageFlagBits::eEarlyFragmentTests, vk::AccessFlagBits::eDepthStencilAttachmentWrite);
+            multiSampled.set_layout(command, vk::ImageLayout::eColorAttachmentOptimal, vk::PipelineStageFlagBits::eColorAttachmentOutput, vk::AccessFlagBits::eColorAttachmentWrite);
+            
+            vk::RenderingAttachmentInfo depthAttachment = vk::RenderingAttachmentInfo(depth.view, depth.layout,
+                vk::ResolveModeFlagBits::eNone, {}, vk::ImageLayout::eUndefined, vk::AttachmentLoadOp::eClear, vk::AttachmentStoreOp::eDontCare, clearValues[1]);
+            vk::RenderingAttachmentInfo colorAttachment = vk::RenderingAttachmentInfo(multiSampled.view, multiSampled.layout,
+                vk::ResolveModeFlagBits::eAverage, swapchain.view, swapchain.layout, vk::AttachmentLoadOp::eClear, vk::AttachmentStoreOp::eDontCare);
+            command.beginRendering(vk::RenderingInfo(flags, vk::Rect2D({}, windowSize), 1, {}, colorAttachment, &depthAttachment));
+        }
+        void EndRendering(vk::CommandBuffer command, Image&swapchain){
             command.endRendering();
-            for (auto&it:color){
-                it->SetLayout(command, vk::ImageLayout::ePresentSrcKHR, vk::PipelineStageFlagBits::eBottomOfPipe, vk::AccessFlagBits::eMemoryRead);
-            }
+            if(swapchain != VK_NULL_HANDLE)swapchain.set_layout(command, vk::ImageLayout::ePresentSrcKHR, vk::PipelineStageFlagBits::eBottomOfPipe, vk::AccessFlagBits::eNone);
+            // for (auto&it:color){//多重渲染目标
+            //     it->set_layout(command, vk::ImageLayout::ePresentSrcKHR, vk::PipelineStageFlagBits::eBottomOfPipe, vk::AccessFlagBits::eMemoryRead);
+            // }
+        }
+        void SetImageLayout(vk::CommandBuffer command, vk::Image image, vk::ImageLayout layout, vk::ImageLayout newLayout, vk::PipelineStageFlags srcStage, vk::PipelineStageFlags dstStage, vk::AccessFlags srcAccessMask, vk::AccessFlags dstAccessMask, const vk::ImageSubresourceRange&subresourceRange)noexcept{
+            vk::ImageMemoryBarrier barrier = {};
+            barrier.sType = vk::StructureType::eImageMemoryBarrier;
+            barrier.oldLayout = layout;
+            barrier.newLayout = newLayout;
+            barrier.srcQueueFamilyIndex =  VK_QUEUE_FAMILY_IGNORED;
+            barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.image = image;
+            barrier.subresourceRange = subresourceRange;
+            barrier.srcAccessMask = srcAccessMask;
+            barrier.dstAccessMask = dstAccessMask;
+
+            command.pipelineBarrier(srcStage, dstStage, {},{}, {}, barrier);
+
+            layout = newLayout;
         }
         void UpdateDescriptorSets(vk::Device device, const std::vector<vk::DescriptorSetLayoutBinding> &bindings, const std::vector<vulkan::Buffer> &buffer, vk::DescriptorSet &destSet){
             UpdateDescriptorSets(device, bindings, buffer, {}, destSet);
@@ -150,7 +147,6 @@ namespace vulkan{
             std::vector<vk::DescriptorImageInfo>descriptorImageInfo(image.size());
             for (size_t i = 0; i < bindings.size(); ++i){
                 vk::WriteDescriptorSet writeDescriptorSet;
-                writeDescriptorSet.sType = vk::StructureType::eWriteDescriptorSet;
                 writeDescriptorSet.dstSet = destSet;
                 writeDescriptorSet.descriptorCount = 1;
                 writeDescriptorSet.dstBinding = bindings[i].binding;
@@ -163,7 +159,7 @@ namespace vulkan{
                 [[likely]]case vk::DescriptorType::eCombinedImageSampler:
                     if(index[1] < image.size()){
                         descriptorImageInfo[index[1]].sampler = sampler;
-                        descriptorImageInfo[index[1]].imageView = image[index[1]].GetView();
+                        descriptorImageInfo[index[1]].imageView = image[index[1]].view;
                         if(bindings[i].descriptorType == vk::DescriptorType::eStorageImage){
                             descriptorImageInfo[index[1]].imageLayout = vk::ImageLayout::eGeneral;
                         }
@@ -172,7 +168,7 @@ namespace vulkan{
                                 descriptorImageInfo[index[1]].imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
                             }
                             else{
-                                descriptorImageInfo[index[1]].imageLayout = image[index[1]].GetLayout();
+                                descriptorImageInfo[index[1]].imageLayout = image[index[1]].layout;
                             }
                         }
                         writeDescriptorSet.pImageInfo = &descriptorImageInfo[index[1]++];
@@ -184,9 +180,9 @@ namespace vulkan{
                 [[likely]]case vk::DescriptorType::eUniformBufferDynamic:
                 [[unlikely]]case vk::DescriptorType::eStorageBufferDynamic:
                     if(index[0] < buffer.size()){
-                    descriptorBufferInfo[index[0]].offset = 0;
-                        descriptorBufferInfo[index[0]].range = buffer[index[0]].GetSize();
-                        descriptorBufferInfo[index[0]].buffer = buffer[index[0]].GetBuffer();
+                        descriptorBufferInfo[index[0]].offset = 0;
+                        descriptorBufferInfo[index[0]].range = buffer[index[0]].size;
+                        descriptorBufferInfo[index[0]].buffer = buffer[index[0]].buffer;
                         writeDescriptorSet.pBufferInfo = &descriptorBufferInfo[index[0]++];
                         writeDescriptorSets.push_back(writeDescriptorSet);
                     }

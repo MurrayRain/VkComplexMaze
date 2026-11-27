@@ -1,9 +1,11 @@
 #ifndef GAME_H
 #define GAME_H
 #include <complex>
+#include "mglm.hpp"
 #include "geometry.h"
-#include "vulkan/primitive.hpp"
+#include "vulkan/pool.hpp"
 #include "vulkan/framework.hpp"
+#include "vulkan/VkBootstrap.h"
 #include "exprtk/exprtk_complex_adaptor.hpp"
 #include "exprtk/exprtk.hpp"
 #define STEP(RANGE) (0.01f * RANGE)
@@ -17,8 +19,6 @@
 #define MAP_HEIGHT MAP_WIDTH
 #define MAP_DEPTH MAP_HEIGHT
 #define MAP_HYPER MAP_DEPTH
-//该宏作用:如果val比alignment小，则返回alignment，否则如果val大于alignment但小于alignment*2则返回alignment*2以此类推
-#define ALIGN(val, alignment)((val + alignment - 1) & ~(alignment - 1))
 #define ROW_COLUMN_TO_INDEX(ROW_INDEX, COLUMN_INDEX, COLUMN)((ROW_INDEX) * (COLUMN) + (COLUMN_INDEX))
 #define DEPTH_ROW_COLUMN_TO_INDEX(DEPTH_INDEX, ROW_INDEX, COLUMN_INDEX, ROW, COLUMN)((DEPTH_INDEX) * (ROW) * (COLUMN) + ROW_COLUMN_TO_INDEX(ROW_INDEX, COLUMN_INDEX, COLUMN))
 #define HYPER_DEPTH_ROW_COLUMN_TO_INDEX(HYPER_INDEX, DEPTH_INDEX, ROW_INDEX, COLUMN_INDEX, DEPTH, ROW, COLUMN)((HYPER_INDEX) * (DEPTH) * (ROW) * (COLUMN) + DEPTH_ROW_COLUMN_TO_INDEX(DEPTH_INDEX, ROW_INDEX, COLUMN_INDEX, ROW, COLUMN))
@@ -32,12 +32,10 @@ enum class GameMode{
     Local,
     Loop
 };
+struct PushConstant{
+    mglm::mat5 model;
+};
 class Game{
-    struct{
-        vulkan::Buffer grid;
-        vulkan::Buffer marks;
-        vulkan::Buffer select;
-    }uniform;
     Grid mGrid;
     GameMode mMode;
     Tesseract mTesseract;
@@ -45,9 +43,10 @@ class Game{
     uint32_t mBanCount = 1;
     uint32_t mMarksCount = 1;
 
-    cmplx::complex_t a, ib, z;
+    float mRange = 5;
+    cmplx::complex_t a, b, ib, z;
 
-    vulkan::Primitive mFunction;
+    vulkan::Mesh mFunction;
     std::vector<glm::vec4>mBanPos;
     std::vector<glm::vec4>mMarksPos;
     std::vector<glm::vec4>mFunctionPos;
@@ -60,37 +59,45 @@ class Game{
 
     Map_Type mMap[MAP_WIDTH][MAP_HEIGHT][MAP_DEPTH][MAP_HYPER];
 
-    void CreateUniform(const vulkan::Device&device);
+    glm::vec3 CalcColor(const std::complex<double>&z, const std::complex<double>&val);
 
-    void initializeExprtk();
+    // void CreateUniform(const vkb::Device&device, vma::Allocator allocator);
+
+    std::vector<glm::vec4>GetFunctionPos(const std::string&function);
+
+    void InitializeExprtk();
 
     void SetHistroy();
 
-    void SetupDescriptorSetLayout(vk::Device device);
-    void UpdateDescriptorSetLayout(vk::Device device, const vulkan::Pool&pool);
+    // void SetupDescriptorSetLayout(vk::Device device);
+    // void UpdateDescriptorSetLayout(vk::Device device, vk::DescriptorPool pool);
 public:
     Game(/* args */);
     ~Game();
     void ClearMapType();
-    void Cleanup(const vulkan::Device&device);
-    
+    void Cleanup(vk::Device device, vma::Allocator allocator);
+
     int32_t Done();
 
-    void Draw(vk::CommandBuffer command, vk::PipelineLayout layout);
-    void DrawGrid(vk::CommandBuffer command, vk::PipelineLayout layout);
-    void DrawEdge(vk::CommandBuffer command, vk::PipelineLayout layout);
+    void DrawEdge(vk::CommandBuffer command, vk::PipelineLayout layout, const mglm::mat5&rotate);
+
+    void DrawFunction(vk::CommandBuffer command);
+
+    void DrawGrid(vk::CommandBuffer command);
+
+    void DrawMarks(vk::CommandBuffer command, vk::PipelineLayout layout, const mglm::mat5&rotate);
 
     uint32_t GetMapTypeCount(Map_Type type)const noexcept;
 
     bool Next();
-    
+
     void ResetMap();
     void RandTarget();
 
-    void Setup(const vulkan::Device &device, vk::Queue graphics, const vulkan::Pool &pool);
-    std::string SetFunction(const vulkan::Device &device, const std::string&funStr, vk::Queue graphics, const vulkan::Pool &pool);
+    void Setup(const vkb::Device&device, vma::Allocator allocator, vk::Queue graphics, const vulkan::Pool &pool);
+    std::string SetFunction(vk::Device device, vma::Allocator allocator, const std::string&function, vk::Queue graphics, vk::CommandPool pool);
 
-    void UpdateUniform(const vulkan::Device&device, const mglm::mat5&rotate);
+    // void UpdateUniform(vma::Allocator allocator, const mglm::mat5&rotate);
 
     // auto GetBanCount()const noexcept{
     //     return mBanCount;
@@ -110,9 +117,9 @@ public:
     auto GetSelectPos()const noexcept{
         return mSelectPos;
     }
-    auto GetDestriptorSetLayout()const noexcept{
-        return mSetLayout;
-    }
+    // auto GetDestriptorSetLayout()const noexcept{
+    //     return mSetLayout;
+    // }
     void MoveSelect(uint32_t dx, uint32_t dy, uint32_t dz, uint32_t dw){
         mSelectPos.x = glm::clamp(mSelectPos.x + dx, 0u, MAP_WIDTH - 1);
         mSelectPos.y = glm::clamp(mSelectPos.y + dy, 0u, MAP_HEIGHT - 1);

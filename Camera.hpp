@@ -5,22 +5,29 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include "vulkan/buffer.hpp"
+#include "vma/vk_mem_alloc.hpp"
 
-#include "mglm.hpp"
-#include "transform.hpp"
-
+#include "vulkan/VkBootstrap.h"
+struct VP{
+	glm::mat4 view;
+	glm::mat4 projection;
+};
 class Camera {
 public:
     Camera(float distance = 1.0f) : m_distance(distance), m_center(0.0f), m_rotation(glm::quat(1.0f, 0.0f, 0.0f, 0.0f)){
         UpdatePosition();
     }
 
-    void CreateUniform(const vulkan::Device& device) {
-        m_uniform.Create(device, sizeof(glm::mat4), vk::BufferUsageFlagBits::eUniformBuffer, vma::MemoryUsage::eCpuOnly, true);
+    void CreateUniform(vma::Allocator allocator) {
+        m_vp.projection = glm::ortho(-m_distance, m_distance, -m_distance, m_distance, -m_distance * 10, m_distance * 10);
+        m_vp.projection[1][1] *= -1;
+
+        vulkan::BufferBuilder builder(allocator, sizeof(VP), vk::BufferUsageFlagBits::eUniformBuffer);
+        m_uniform = builder.enable_keep_mapped().set_memory_usage(vma::MemoryUsage::eCpuToGpu).build();
     }
 
-    void DestroyUniform(const vulkan::Device& device) {
-        m_uniform.Destroy(device);
+    void DestroyUniform(vma::Allocator allocator) {
+        allocator.destroyBuffer(m_uniform.buffer, m_uniform.allocation);
     }
 
     void ProcessMouseMovement(float deltaX, float deltaY, float sensitivity = 0.005f) {
@@ -87,7 +94,7 @@ public:
     }
 
     glm::mat4 GetView() const {
-        return m_view;
+        return m_vp.view;
     }
 
     glm::vec3 GetPosition() const {
@@ -114,8 +121,8 @@ public:
         return m_uniform;
     }
 
-    void UpdateUniform(const vulkan::Device& device) {
-        m_uniform.UpdateData(device, &m_view);
+    void UpdateUniform(vma::Allocator allocator) {
+        m_uniform.update(allocator, &m_vp);
     }
 
 private:
@@ -124,7 +131,7 @@ private:
     float m_distance;
 
     glm::vec3 m_position;
-    glm::mat4 m_view;
+    VP m_vp;
 
     vulkan::Buffer m_uniform;
 
@@ -139,40 +146,7 @@ private:
 
     void UpdateViewMatrix() {
         const glm::vec3 up = m_rotation * glm::vec3(0.0f, 1.0f, 0.0f);
-        m_view = glm::lookAt(m_position, m_center, up);
-    }
-};
-class Camera4D {
-public:
-    mglm::vec4 eye, target, up, over;
-
-    Camera4D():eye(0,0,0,5), target(0,0,0,0), up(0,1,0,0), over(1,0,0,0) {}
-
-    Camera4D(const mglm::vec4& eye, const mglm::vec4& target, const mglm::vec4& up, const mglm::vec4& over):eye(eye), target(target), up(up), over(over) {}
-
-    // 绕任意平面公转（pivot 为旋转中心，默认原点）
-    void Rotate(const mglm::plane& plane, float angle, const mglm::vec4& pivot = mglm::vec4(0,0,0,0)) {
-        mglm::mat5 R = rotate(angle, plane);
-        auto pos = [&](const mglm::vec4& p) -> mglm::vec4 {
-            mglm::vec5 p5(p.x, p.y, p.z, p.w, 1);
-            mglm::vec5 piv5(pivot.x, pivot.y, pivot.z, pivot.w, 1);
-            mglm::vec5 r = R * (p5 - piv5) + piv5;
-            return {r.x, r.y, r.z, r.w};
-        };
-        auto dir = [&](const mglm::vec4& d) -> mglm::vec4 {
-            mglm::vec5 d5(d.x, d.y, d.z, d.w, 0);
-            mglm::vec5 r = R * d5;
-            return {r.x, r.y, r.z, r.w};
-        };
-        eye    = pos(eye);
-        target = pos(target);
-        up     = dir(up);
-        over   = dir(over);
-    }
-
-    // 获取视图矩阵（直接计算，无缓存）
-    mglm::mat5 GetViewMatrix() const {
-        return mglm::lookAt(eye, target, up, over);
+        m_vp.view = glm::lookAt(m_position, m_center, up);
     }
 };
 #endif

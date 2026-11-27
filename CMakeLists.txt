@@ -22,8 +22,10 @@ MESSAGE("Build type: " ${CMAKE_BUILD_TYPE})
 #    set(CMAKE_CXX_STANDARD 11)
 #endif()
 
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+add_compile_definitions(VK_NO_PROTOTYPES)
 
 find_package(Vulkan REQUIRED)
 
@@ -36,6 +38,7 @@ INCLUDE_DIRECTORIES($ENV{VULKAN_SDK}/Include)
 INCLUDE_DIRECTORIES(${PROJECT_SOURCE_DIR}/include)
 # LINK_DIRECTORIES(${PROJECT_SOURCE_DIR}/lib)
 
+add_subdirectory(volk)
 add_subdirectory(imgui)
 add_subdirectory(vulkan)
 add_subdirectory(imgui_impl)
@@ -52,21 +55,23 @@ file(GLOB DEMO_CPP ${PROJECT_SOURCE_DIR}/*.cpp)
 if(WIN32)
     add_executable(demo WIN32 ${DEMO_CPP})
     target_compile_options(demo PRIVATE /bigobj)
-    target_link_libraries(demo PRIVATE vulkan-1 glfw3)
+    target_link_libraries(demo PRIVATE glfw3)
 else()
     add_executable(demo ${DEMO_CPP})
-    target_link_libraries(demo PRIVATE pthread vulkan dl glfw3)
+    target_link_libraries(demo PRIVATE pthread dl glfw3)
 endif()
 # target_compile_definitions(demo PRIVATE DEBUG)
 target_link_directories(demo PRIVATE
     ${PROJECT_SOURCE_DIR}/lib
     "$ENV{VULKAN_SDK}/Lib"
+    "${CMAKE_CURRENT_DIR}/volk/$<CONFIG>"
     "${CMAKE_CURRENT_DIR}/imgui/$<CONFIG>"
     "${CMAKE_CURRENT_DIR}/vulkan/$<CONFIG>"
     "${CMAKE_CURRENT_DIR}/imgui_impl/$<CONFIG>"
 )
 target_link_libraries(demo
     PRIVATE
+    volk_cpp
     imgui_impl_cpp
     imgui_cpp
     vulkan_cpp

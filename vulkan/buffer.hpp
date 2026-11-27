@@ -1,62 +1,77 @@
 #ifndef VULKAN_BUFFER_HPP
 #define VULKAN_BUFFER_HPP
-#include "pool.hpp"
+#include <vulkan/vulkan.hpp>
+#include <vma/vk_mem_alloc.hpp>
+#ifndef ALIGN
+//如果val比alignment小，则返回alignment，否则如果val大于alignment但小于alignment*2则返回alignment*2以此类推
+#define ALIGN(val, alignment)((val + alignment - 1) & ~(alignment - 1))
+#endif
 namespace vulkan{
-    class Buffer{
-        uint32_t count = 1;
+    struct Buffer{
+        //因为更新描述符的时候，写死这个成员，所以这个成员必须承担步长和大小的作用
         vk::DeviceSize size = 0;
+        // vk::DeviceSize stride = 0;
         void *pMappedData = nullptr;
         vk::Buffer buffer = VK_NULL_HANDLE;
-        vma::Allocation allocation;
-        // vk::DeviceMemory memory = VK_NULL_HANDLE;
-        vk::CommandBuffer BeginSingleTimeCommands(const Device&device, const Pool&pool);
-        void EndSingleTimeCommands(vk::CommandBuffer command, vk::Queue queue, const Device&device, const Pool&pool);
+        vma::Allocation allocation = VK_NULL_HANDLE;
+        Buffer() = default;
+        // Buffer(const Buffer&) = delete;
+        ~Buffer() = default;
+        inline bool operator==(vk::Buffer buffer)const noexcept{
+            return this->buffer == buffer;
+        }
+        inline bool operator!=(vk::Buffer buffer)const noexcept{
+            return this->buffer != buffer;
+        }
+        
+        // void barrier(vk::CommandBuffer command, vk::PipelineStageFlags srcStageMask, vk::PipelineStageFlags dstStageMask, vk::AccessFlags srcAccessMask, vk::AccessFlags dstAccessMask);
+
+        // //或许应该放在全局函数?
+        // void destroy(vma::Allocator allocator);
+
+        void update(vma::Allocator allocator, const void * pData);
+        void update(vma::Allocator allocator, vk::DeviceSize size, const void * pData, vk::DeviceSize offset = 0);
+
+        void update(vk::Device device, const vulkan::Buffer&buffer, vk::Queue queue, vk::CommandPool pool);
+        void update(vk::Device device, vma::Allocator allocator, const void *pData, vk::Queue queue, vk::CommandPool pool);
+
+    };
+    class BufferBuilder{
+        bool keepMapped = false;
+        //因为更新描述符的时候，写死这个成员，所以这个成员必须承担步长和大小的作用
+        vk::DeviceSize size = 0;
+        // vk::DeviceSize stride = 0;
+        uint32_t dynamicCount = 1;
+        vk::BufferUsageFlags usage;
+        vma::Allocator allocator = VK_NULL_HANDLE;
+        vma::MemoryUsage memoryUsage = vma::MemoryUsage::eAuto;
     public:
-        Buffer();
-        ~Buffer();
-        void Create(const Device&device, vk::DeviceSize size, vk::BufferUsageFlags usage, vma::MemoryUsage memoryUsage = vma::MemoryUsage::eAuto, bool keepMapped = false);
-        void Create(const Device&device, vk::DeviceSize minUniformBufferOffset, uint32_t count, vk::BufferUsageFlags usage, vma::MemoryUsage memoryUsage, bool keepMapped = false);
+        BufferBuilder(vma::Allocator allocator, vk::DeviceSize size, vk::BufferUsageFlags usage);
+        BufferBuilder(vma::Allocator allocator, vk::DeviceSize stride, uint32_t dynamicCount, vk::BufferUsageFlags usage);
+        ~BufferBuilder();
+        
+        auto&enable_keep_mapped(){
+            this->keepMapped = true;
+            return *this;
+        }
+        auto&set_size(vk::DeviceSize size){
+            this->size = size;
+            return *this;
+        }
+        // auto&set_stride(vk::DeviceSize stride){
+        //     this->stride = stride;
+        //     return *this;
+        // }
+        auto&set_dynamic_count(uint32_t count){
+            this->dynamicCount= count;
+            return *this;
+        }
+        auto&set_memory_usage(vma::MemoryUsage usage){
+            this->memoryUsage = usage;
+            return *this;
+        }
 
-        void Destroy(const Device&device);
-
-        void PipelineBarrier(vk::CommandBuffer command, vk::PipelineStageFlags srcStageMask, vk::PipelineStageFlags dstStageMask, vk::AccessFlags srcAccessMask, vk::AccessFlags dstAccessMask);
-
-        // void CreateBuffer(const Device&device, vk::DeviceSize size, vk::BufferUsageFlags usage, vk::MemoryPropertyFlags properties);
-        // void CreateBuffer(const Device&device, vk::DeviceSize minUniformBufferOffset, uint32_t count, vk::BufferUsageFlags usage, vk::MemoryPropertyFlags properties);
-
-        void UpdateData(const Device&device, const void *pData, vk::Queue queue, const Pool&pool);
-        void UpdateData(const Device&device, const vulkan::Buffer&buffer, vk::Queue queue, const Pool&pool);
-
-        void UpdateData(const Device&device, const void * pData, vk::DeviceSize offset = 0);
-        void UpdateData(const Device&device, vk::DeviceSize size, const void * pData, vk::DeviceSize offset = 0);
-
-        inline void FlushMappedMemoryRanges(const Device&device, vk::DeviceSize offset = 0)const{
-            vma::Allocator allocator = device.GetAllocator();
-            allocator.flushAllocation(allocation, offset, VK_WHOLE_SIZE);
-        }
-        inline operator vk::Buffer() const noexcept{
-            return buffer;
-        }
-        inline bool operator==(vk::Buffer buf)const noexcept{
-            return buffer == buf;
-        }
-        inline bool operator!=(vk::Buffer buf)const noexcept{
-            return buffer != buf;
-        }
-        inline auto GetSize()const noexcept{
-            return size;
-        }
-        inline auto&GetBuffer()const noexcept{
-            return buffer;
-        }
-        inline void *MapMemory(const Device&device)const{
-            vma::Allocator allocator = device.GetAllocator();
-            return allocator.mapMemory(allocation);
-        }
-        inline void UnMapMemory(const Device&device)const{
-            vma::Allocator allocator = device.GetAllocator();
-            allocator.unmapMemory(allocation);
-        }
-    };    
+        Buffer build();
+    };   
 }
 #endif

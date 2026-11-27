@@ -116,27 +116,24 @@ void generateGrid(std::vector<Vertex>&vertices, std::vector<uint16_t>&indices){
         }
     }
 }
-void Grid::Cleanup(const vulkan::Device&device){
-    mGrid.Destroy(device);
+void Grid::Cleanup(vk::Device device, vma::Allocator allocator){
+    mGrid.destroy(allocator);
 }
 
-void Grid::Draw(vk::CommandBuffer command, vk::PipelineLayout layout){
-    mGrid.Bind(command);
-    mGrid.Draw(command);
+void Grid::Draw(vk::CommandBuffer command){
+    mGrid.bind(command).draw(command);
 }
 
-void Grid::Update(const vulkan::Device&device, vk::Queue graphics, const vulkan::Pool&pool){
+void Grid::Update(vk::Device device, vma::Allocator allocator, vk::Queue graphics, vk::CommandPool pool){
     std::vector<Vertex> vertices;
     std::vector<uint16_t> indices;
     generateGrid(vertices, indices);
-    if(!mGrid.IsVaildIndex() || !mGrid.IsVaildVertex()){
-        mGrid.CreateIndexBuffer(device, indices.data(), sizeof(uint16_t) * indices.size(), graphics, pool);
-        mGrid.CreateVertexBuffer(device, vertices.data(), sizeof(Vertex) * vertices.size(), vertices.size(), graphics, pool);
+    if(mGrid.index == VK_NULL_HANDLE || mGrid.vertex == VK_NULL_HANDLE){
+        vulkan::MeshBuilder builder(allocator, sizeof(uint16_t) * indices.size(), sizeof(Vertex) * vertices.size());
+        mGrid = builder.add_transfer_usage_flags().build();
     }
-    else{
-        mGrid.UpdateIndexData(device, indices.data(), graphics, pool);
-        mGrid.UpdateVertexData(device, vertices.data(), graphics, pool);
-    }
+    mGrid.index.update(device, allocator, indices.data(), graphics, pool);
+    mGrid.vertex.update(device, allocator, vertices.data(), graphics, pool);
 }
 
 Tesseract::Tesseract(/* args */){
@@ -144,7 +141,7 @@ Tesseract::Tesseract(/* args */){
 
 Tesseract::~Tesseract(){
 }
-void Tesseract::CreateEdge(const vulkan::Device&device, vk::Queue graphics, const vulkan::Pool&pool){
+void Tesseract::CreateEdge(vk::Device device, vma::Allocator allocator, vk::Queue graphics, vk::CommandPool pool){
     const std::array vertices = {
         Vertex(glm::vec4(-.5, -.5, -.5, -.5), glm::vec3(0, 0, 1)), // 顶点 0
         Vertex(glm::vec4(.5, -.5, -.5, -.5), glm::vec3(0, 0, 1)), // 顶点 1
@@ -179,16 +176,14 @@ void Tesseract::CreateEdge(const vulkan::Device&device, vk::Queue graphics, cons
         0,8, 1,9, 2,10, 3,11,   // 前面对应
         4,12, 5,13, 6,14, 7,15  // 后面对应
     };
-    if(!mEdge.IsVaildIndex() || !mEdge.IsVaildVertex()){
-        mEdge.CreateIndexBuffer(device, indices, sizeof(indices), graphics, pool);
-        mEdge.CreateVertexBuffer(device, vertices.data(), sizeof(Vertex) * vertices.size(), vertices.size(), graphics, pool);
+    if(mEdge.index == VK_NULL_HANDLE || mEdge.vertex == VK_NULL_HANDLE){
+        vulkan::MeshBuilder builder(allocator, sizeof(indices), sizeof(Vertex) * vertices.size());
+        mEdge = builder.add_transfer_usage_flags().build();
     }
-    else{
-        mEdge.UpdateIndexData(device, indices, graphics, pool);
-        mEdge.UpdateVertexData(device, vertices.data(), graphics, pool);
-    }
+    mEdge.index.update(device, allocator, indices, graphics, pool);
+    mEdge.vertex.update(device, allocator, vertices.data(), graphics, pool);
 }
-void Tesseract::CreateTesseract(const vulkan::Device&device, vk::Queue graphics, const vulkan::Pool&pool){
+void Tesseract::CreateTesseract(vk::Device device, vma::Allocator allocator, vk::Queue graphics, vk::CommandPool pool){
     const std::array vertices = {
         Vertex(glm::vec4(-.5, -.5, -.5, -.5), glm::vec3(0, 1, 0)), // 顶点 0
         Vertex(glm::vec4(.5, -.5, -.5, -.5), glm::vec3(0, 1, 0)), // 顶点 1
@@ -357,31 +352,27 @@ void Tesseract::CreateTesseract(const vulkan::Device&device, vk::Queue graphics,
         // 顶 (y = +1): 2,6,14,10
         2, 14, 6,  2, 10, 14
     };
-    if(!mTesseract.IsVaildIndex() || !mTesseract.IsVaildVertex()){
-        mTesseract.CreateIndexBuffer(device, indices, sizeof(indices), graphics, pool);
-        mTesseract.CreateVertexBuffer(device, vertices.data(), sizeof(Vertex) * vertices.size(), vertices.size(), graphics, pool);
+    if(mTesseract.index == VK_NULL_HANDLE || mTesseract.vertex == VK_NULL_HANDLE){
+        vulkan::MeshBuilder builder(allocator, sizeof(indices), sizeof(Vertex) * vertices.size());
+        mTesseract = builder.add_transfer_usage_flags().build();
     }
-    else{
-        mTesseract.UpdateIndexData(device, indices, graphics, pool);
-        mTesseract.UpdateVertexData(device, vertices.data(), graphics, pool);
-    }
+    mTesseract.index.update(device, allocator, indices, graphics, pool);
+    mTesseract.vertex.update(device, allocator, vertices.data(), graphics, pool);
 }
-void Tesseract::Cleanup(const vulkan::Device&device){
-    mEdge.Destroy(device);
-    mTesseract.Destroy(device);
+void Tesseract::Cleanup(vk::Device device, vma::Allocator allocator){
+    mEdge.destroy(allocator);
+    mTesseract.destroy(allocator);
 }
 
-void Tesseract::Draw(vk::CommandBuffer command, vk::PipelineLayout layout){
-    mTesseract.Bind(command);
-    mTesseract.Draw(command);
+void Tesseract::Draw(vk::CommandBuffer command){
+    mTesseract.bind(command).draw(command);
 }
 
-void Tesseract::DrawEdge(vk::CommandBuffer command, vk::PipelineLayout layout){
-    mEdge.Bind(command);
-    mEdge.Draw(command);
+void Tesseract::DrawEdge(vk::CommandBuffer command){
+    mEdge.bind(command).draw(command);
 }
 
-void Tesseract::Update(const vulkan::Device&device, vk::Queue graphics, const vulkan::Pool&pool){
-    CreateEdge(device, graphics, pool);
-    CreateTesseract(device, graphics, pool);
+void Tesseract::Update(vk::Device device, vma::Allocator allocator, vk::Queue graphics, vk::CommandPool pool){
+    CreateEdge(device, allocator, graphics, pool);
+    CreateTesseract(device, allocator, graphics, pool);
 }

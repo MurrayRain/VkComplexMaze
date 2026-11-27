@@ -10,5 +10,5 @@ void main() {
     // if(v_clip_w <= 0.0) {
     //     discard;
     // }
-    outColor = vec4(inColor, 1.0f);
+    outColor = vec4(pow(inColor, vec3(1.0/2.2)), 1.0f);
 }

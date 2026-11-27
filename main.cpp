@@ -7,16 +7,21 @@
 #include <dbghelp.h>
 #pragma comment(lib, "Dbghelp.lib")
 #endif
+#include "volk/volk.h"
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
 #include "game.h"
 #include "Camera.hpp"
 #include "transform.hpp"
+#include "vulkan/pool.hpp"
 #include "vulkan/queue.hpp"
+#include "vulkan/pipeline.hpp"
 #include "vulkan/renderer.hpp"
 
 #include "imgui_impl/glfw.h"
 #include "imgui_impl/vulkan.hpp"
+
+#include <spdlog/sinks/basic_file_sink.h>
 #define RESOURCE_PATH "./resource/"
 struct ImGuiInput{
     struct{
@@ -24,15 +29,12 @@ struct ImGuiInput{
     }rotateMode;
     float fps;
     bool doubleRotate;
-};
-struct PushConstant{
-    glm::mat4 model;
-    glm::mat4 projection;
+    bool function_fill = true;
+    bool showChessboard = true;
 };
 struct MVP_UBO{
-    float view[5][5];
-    // float model[5][5];
-    float projection[5][5];
+    mglm::mat5 view;
+    mglm::mat5 projection;
 };
 struct GraphicsPipeline{
     vk::Pipeline fill, line;
@@ -47,21 +49,26 @@ struct ImGuiPlaneInput{
         this->splane = splane;
     }
 };
+vkb::Device g_Device;
+VkSurfaceKHR g_Surface;
+vkb::Instance g_Instance;
 vulkan::Pool g_VulkanPool;
-vulkan::Queue g_VulkanQueue;
-vulkan::Device g_VulkanDevice;
-vulkan::Renderer g_VulkanRenderer;
+vma::Allocator g_Allocator;
+vulkan::Queue g_Queue;
 
-uint32_t g_WindowWidth, g_WindowHeight;
+auto&g_Renderer = vulkan::Renderer::GetInstance();
+
+
+vk::Extent2D g_Window;
 
 // Camera4D g_Camera;
-Camera g_Camera3d(6);
+Camera g_Camera3d(5.5);
 
 std::vector<vk::DescriptorSet>g_Sets;
 vk::PipelineLayout g_PipelineLayout;
 std::array<vk::DescriptorSetLayout, 2>g_SetLayouts;
 
-vulkan::pipeline::Cache g_PipelineCache;
+vk::PipelineCache g_PipelineCache;
 
 vulkan::Buffer g_MvpUbo;
 
@@ -80,25 +87,24 @@ std::array<ImGuiPlaneInput, 2>g_Plane;
 glm::vec3 g_MousePos;
 ImGuiInput g_ImGuiInput;
 
-vulkan::Primitive g_CoordinateSystem;
+vulkan::Mesh g_CoordinateSystem;
 
 bool g_AllowInputFunction;
-void UpdateUniform(const vulkan::Device&device){
-    const mglm::mat5 projection = mglm::ortho(-1, 1, -1, 1, -1, 1, -1, 1);
+void UpdateUniform(vma::Allocator allocator){
     const mglm::mat5 model = mglm::rotate(mglm::mat5(1.0f), glm::radians(g_Plane[0].angle), g_Plane[0].plane, glm::radians(g_Plane[1].angle), g_Plane[1].plane);
     mglm::vec4 up = mglm::vec4(0, 1, 0, 0);
     if(mglm::dot(g_CameraPos, up) > 1e-6f){
         up = mglm::getOrthogonal(mglm::normalize(g_CameraPos));
     }
-    const mglm::mat5 view = mglm::lookAt(g_CameraPos, mglm::vec4(0), up);
-    // const mglm::mat5 view = g_Camera.GetViewMatrix();
+    //const mglm::mat5 view = mglm::lookAt(g_CameraPos, mglm::vec4(0), up);
     MVP_UBO ubo;
-    memcpy(ubo.view, view.data, sizeof(float) * 25);
-    // memcpy(ubo.model, model.data, sizeof(float) * 25);
-    memcpy(ubo.projection, projection.data, sizeof(float) * 25);
+    ubo.view = mglm::lookAt(g_CameraPos, mglm::vec4(0), up);
+    ubo.projection = mglm::ortho(-1, 1, -1, 1, -1, 1, -1, 1);
+    //memcpy(ubo.view, view.data, sizeof(float) * 25);
+    //// memcpy(ubo.model, model.data, sizeof(float) * 25);
+    //memcpy(ubo.projection, projection.data, sizeof(float) * 25);
 
-    g_MvpUbo.UpdateData(device, &ubo);
-    g_Game.UpdateUniform(device, model);
+    g_MvpUbo.update(allocator, &ubo);
 }
 void SetPlane(const std::string&splane){
     if(splane == "XY"){
@@ -162,7 +168,7 @@ void ShowPlaneCombo(const char *lable){
             bool is_selected = plane == *currentPlane;
             if (ImGui::Selectable(currentPlane->c_str(), is_selected)){
                 plane = *currentPlane;
-                UpdateUniform(g_VulkanDevice);
+                UpdateUniform(g_Allocator);
                 break;
             }
         }
@@ -221,13 +227,13 @@ void ShowRotate(){
         if(g_ImGuiInput.doubleRotate){
             g_Plane[1].angle = g_Plane[0].angle;
         }
-        UpdateUniform(g_VulkanDevice);
+        UpdateUniform(g_Allocator);
     }
     if(ImGui::SliderFloat("平面二角度", &g_Plane[1].angle, 0, 360)){
         if(g_ImGuiInput.doubleRotate){
             g_Plane[0].angle = g_Plane[1].angle;
         }
-        UpdateUniform(g_VulkanDevice);
+        UpdateUniform(g_Allocator);
     }
 }
 void NewGame(){
@@ -236,11 +242,42 @@ void NewGame(){
     if(g_Game.GetGameMode() == GameMode::Loop){
         g_Game.RandTarget();
     }
-    UpdateUniform(g_VulkanDevice);
+    UpdateUniform(g_Allocator);
+}
+bool ShowHelpUI(){
+    bool bContinue = true;
+    if(ImGui::Begin("帮助")){
+        ImGui::Text("游戏简介");
+        ImGui::Text("\t《复变函数棋》是一款基于复变函数图像的策略游戏。\n\t你需要输入一个复变函数 f(z)，使其图像（即四维空间中的点集 (z,f(z))）恰好穿过所有目标点，同时避开所有禁区点。");
+        ImGui::Text("游戏模式");
+        ImGui::Text("\t1. 本地模式(双人同屏)");
+        ImGui::Text("\t\t玩法:两位玩家轮流扮演“出题者”与“解题者”。");
+        ImGui::Text("\t\t1:第一轮:玩家A先设置目标点和禁区点, 玩家B随后输入函数;");
+        ImGui::Text("\t\t2:第二轮:双方角色互换(游戏不强制交换，你可以一直设置题目让对方解答）。");
+        ImGui::Text("\t操作说明");
+        ImGui::Text("\t\t使用屏幕上的选择框来放置点。选择框可在四维空间中移动, 四个维度分别为:");
+        ImGui::Text("\t\t\t定义域实轴:W(前)/S(后)");
+        ImGui::Text("\t\t\t定义域虚轴:Q(上)/E(下)");
+        ImGui::Text("\t\t\t值域实轴:A(左)/D(右)");
+        ImGui::Text("\t\t\t值域虚轴:Z(超侧)/C(超侧)");
+        ImGui::Text("\t\t放置点:按下Enter键。\n\t\t放置顺序:必须先放置完所有目标点, 然后才能开始放置禁区点。");
+        ImGui::Text("\t2.闯关模式(单人)");
+        ImGui::Text("\t\t\t玩法:由AI自动生成目标点和禁区点, 玩家负责输入复变函数, 使函数图像满足规则。");
+        ImGui::Text("\t\t\t操作:本模式下无需键盘操作, 直接用鼠标或触控输入函数即可。");
+        ImGui::Text("技巧与提示");
+        ImGui::Text("\t视觉错觉:游戏采用正交投影(4D→3D→2D), 因此屏幕上看到的图像可能产生视觉误差——有时函数图像看似穿过目标点了, 但实际没有穿过。");
+        ImGui::Text("\t验证方法:旋转摄像机, 从不同角度观察。如果在任意视角下, 函数图像都有一部分与目标点重叠(相交), 则说明两者确实相交。禁区点的判断同理。");
+        ImGui::Text("\t建议在输入函数后多旋转视角进行确认, 避免误判。");
+        if(ImGui::Button("关闭")){
+            bContinue = false;
+        }
+    }
+    ImGui::End();
+    return bContinue;
 }
 void UpdateImGui(vk::CommandBuffer command){
     ImGui_ImplGlfw_NewFrame();
-    static bool bLocal = true, bLoop;
+    static bool bLocal = true, bLoop, bShowHelpUI;
     ImGui::NewFrame();
     if(ImGui::BeginMainMenuBar()){
         if(ImGui::BeginMenu("游戏")){
@@ -257,7 +294,7 @@ void UpdateImGui(vk::CommandBuffer command){
                     g_Game.ClearMapType();
                     g_Game.SetGameMode(GameMode::Loop);
                     g_Game.RandTarget();
-                    UpdateUniform(g_VulkanDevice);
+                    UpdateUniform(g_Allocator);
                     g_AllowInputFunction = true;
                 }
                 ImGui::EndMenu();
@@ -267,12 +304,23 @@ void UpdateImGui(vk::CommandBuffer command){
             }
             if(ImGui::MenuItem("重置")){
                 g_Game.ClearMapType();
-                UpdateUniform(g_VulkanDevice);
+                UpdateUniform(g_Allocator);
+            }
+            if(ImGui::MenuItem("帮助")){
+                bShowHelpUI = true;
             }
             ImGui::EndMenu();
         }
         if(ImGui::BeginMenu("旋转")){
             ImGui::MenuItem("自定义", nullptr, &g_ImGuiInput.rotateMode.custom);
+            ImGui::EndMenu();
+        }
+        if(ImGui::BeginMenu("棋盘")){
+            ImGui::MenuItem("隐藏", nullptr, &g_ImGuiInput.showChessboard);
+            if(ImGui::BeginMenu("函数")){
+                ImGui::MenuItem("填充", nullptr, &g_ImGuiInput.function_fill);
+                ImGui::EndMenu();
+            }
             ImGui::EndMenu();
         }
         ImGui::EndMainMenuBar();
@@ -305,7 +353,7 @@ void UpdateImGui(vk::CommandBuffer command){
         ImGui::InputText("复变函数", functionString, MAXBYTE);
         ImGui::Text("%s", error.c_str());
         if(ImGui::Button("确定")){
-            error = g_Game.SetFunction(g_VulkanDevice, functionString, g_VulkanQueue.graphics, g_VulkanPool);
+            error = g_Game.SetFunction(g_Device.device, g_Allocator, functionString, g_Queue.graphics, g_VulkanPool.command);
             iDone = g_Game.Done();
         }
         ImGui::EndDisabled();
@@ -322,95 +370,97 @@ void UpdateImGui(vk::CommandBuffer command){
             else{
                 NewGame();
             }
-            UpdateUniform(g_VulkanDevice);
+            UpdateUniform(g_Allocator);
         }
         ImGui::EndDisabled();
         ImGui::SeparatorText("四维旋转");
         ShowRotate();
     }
     ImGui::End();
+    if(bShowHelpUI){
+        bShowHelpUI = ShowHelpUI();
+    }
     ImGui::Render();
     ImDrawData *draw_data = ImGui::GetDrawData();
     const bool isMinimized = (draw_data->DisplaySize.x <=.0f || draw_data->DisplaySize.y <= .0f);
-    if(!isMinimized)g_ImGui.RenderDrawData(command, draw_data);
+    if(!isMinimized)g_ImGui.RenderDrawData(command, g_Allocator, draw_data);
 }
-
-void CreateMVPUBO(const vulkan::Device&device){
-    g_MvpUbo.Create(device, sizeof(MVP_UBO), vk::BufferUsageFlagBits::eStorageBuffer, vma::MemoryUsage::eCpuToGpu, true);
-    UpdateUniform(device);
+void CreateMVPUBO(vk::Device device, vma::Allocator allocator) {
+    vulkan::BufferBuilder builder(allocator, sizeof(MVP_UBO), vk::BufferUsageFlagBits::eStorageBuffer);
+    g_MvpUbo =builder.enable_keep_mapped().set_memory_usage(vma::MemoryUsage::eCpuToGpu).build();
+    UpdateUniform(allocator);
     std::vector bindings = {
         vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eVertex)
     };
-    vulkan::framework::UpdateDescriptorSets(device, bindings, {g_MvpUbo}, {}, g_Sets[1]);
+    vulkan::framework::UpdateDescriptorSets(device, bindings, { g_MvpUbo }, {}, g_Sets[1]);
 }
-glm::uvec2 calculateViewport(uint32_t windowWidth, uint32_t windowHeight, vk::Extent2D& exent) {
+vk::Offset2D calculateViewport(const vk::Extent2D& windowSize, vk::Extent2D& exent) {
     const float targetAspect = 1.0f;
 
-    glm::uvec2 offset = glm::uvec2(0);
-    exent.width = windowWidth;
-    exent.height = windowHeight;
-    const float windowAspect = (float)windowWidth / (float)windowHeight;
+    vk::Offset2D offset;
+    exent.width = windowSize.width;
+    exent.height = windowSize.height;
+    const float windowAspect = (float)windowSize.width / (float)windowSize.height;
 
     if (windowAspect > targetAspect) {
-        exent.height = windowHeight;
-        exent.width = static_cast<int>(windowHeight * targetAspect);
-        offset.x = (windowWidth - exent.width) / 2;
+        exent.height = windowSize.height;
+        exent.width = static_cast<int>(windowSize.height * targetAspect);
+        offset.x = (windowSize.width - exent.width) / 2;
     }
     else {
-        exent.width = windowWidth;
-        exent.height = static_cast<int>(windowWidth / targetAspect);
-        offset.y = (windowHeight - exent.height) / 2;
+        exent.width = windowSize.width;
+        exent.height = static_cast<int>(windowSize.width / targetAspect);
+        offset.y = (windowSize.height - exent.height) / 2;
     }
     return offset;
 }
-void updateViewport(vk::CommandBuffer command, uint32_t windowWidth, uint32_t windowHeight) {
+void updateViewport(vk::CommandBuffer command, const vk::Extent2D& windowSize) {
     vk::Extent2D extent;
-    auto offset = calculateViewport(windowWidth, windowHeight, extent);
-    command.setScissor(0, vulkan::pipeline::initializers::scissor(extent.width, extent.height, offset.x, offset.y));
-    command.setViewport(0, vulkan::pipeline::initializers::viewport(extent.width, extent.height, offset.x, offset.y));
+    auto offset = calculateViewport(windowSize, extent);
+    command.setScissor(0, vk::Rect2D(offset, extent));
+    command.setViewport(0, vk::Viewport(offset.x, offset.y, extent.width, extent.height, 0, 1.0f));
 }
 void Draw(vk::CommandBuffer command, const vk::Pipeline *pipeline, uint32_t count){
     PushConstant pc;
-    pc.model = glm::mat4(1.0f);
-    const float distance = mglm::distance(g_CameraPos, mglm::vec4(0));
-    pc.projection = glm::ortho(-distance, distance, -distance, distance, -distance * 10, distance * 10);
-    pc.projection[1][1] *= -1;
-
-    updateViewport(command, g_WindowWidth, g_WindowHeight);
+    pc.model = mglm::rotate(mglm::mat5(1.0f), glm::radians(g_Plane[0].angle), g_Plane[0].plane, glm::radians(g_Plane[1].angle), g_Plane[1].plane);
+    updateViewport(command, g_Window);
 
     command.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline[1]);
     command.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, g_PipelineLayout, 0, g_Sets, {});
     command.pushConstants(g_PipelineLayout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(PushConstant), &pc);
 
-    g_Game.DrawGrid(command, g_PipelineLayout);
+    if(g_ImGuiInput.showChessboard)g_Game.DrawGrid(command);
+    
     command.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline[0]);
-    //需要一个四维方框来决定超立方体的位置(那种使用line模式绘制的超立方体)
-    //遍历函数值和判断超立方体内部
-    g_Game.Draw(command, g_PipelineLayout);
+    g_Game.DrawMarks(command, g_PipelineLayout, pc.model);
+
+    command.pushConstants(g_PipelineLayout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(PushConstant), &pc);
+    command.bindPipeline(vk::PipelineBindPoint::eGraphics, g_ImGuiInput.function_fill?pipeline[0]:pipeline[1]);
+    g_Game.DrawFunction(command);
     command.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline[1]);
-    g_CoordinateSystem.Bind(command);
-    g_CoordinateSystem.Draw(command);
+    g_CoordinateSystem.bind(command);
+    g_CoordinateSystem.draw(command);
     if(g_Game.GetGameMode() == GameMode::Local){
-        g_Game.DrawEdge(command, g_PipelineLayout);
+        g_Game.DrawEdge(command, g_PipelineLayout, pc.model);
     }
 }
-void RecordCommand(vk::CommandBuffer command, vulkan::Image&color, vulkan::Image&depth){
-    vulkan::framework::BeginCommands(command, vk::CommandBufferUsageFlagBits::eOneTimeSubmit);
-    //g_PickingTexture.DrawToOffscreen(command, Draw);
-    vulkan::framework::BeginRendering(command, {&color}, depth, {g_WindowWidth, g_WindowHeight});
+
+void RecordCommand(vk::CommandBuffer command, vulkan::Image&swapchain, vulkan::Image&multiSampled, vulkan::Image&depth){
+    command.begin(vk::CommandBufferBeginInfo(vk::CommandBufferUsageFlagBits::eOneTimeSubmit));
+    vulkan::framework::BeginRendering(command, swapchain, depth, g_Window);
 
     std::array pipeline = { g_Pipeline.fill, g_Pipeline.line };
     Draw(command, pipeline.data(), pipeline.size());
 
     UpdateImGui(command);
 
-    vulkan::framework::EndRendering(command, color);
+    vulkan::framework::EndRendering(command, swapchain);
     command.end();
 }
 void RecordCommand(vk::CommandBuffer command, vk::Framebuffer frame, vk::RenderPass renderPass){
-    vulkan::framework::BeginCommands(command, vk::CommandBufferUsageFlagBits::eOneTimeSubmit);
+    command.begin(vk::CommandBufferBeginInfo(vk::CommandBufferUsageFlagBits::eOneTimeSubmit));
     // g_PickingTexture.DrawToOffscreen(command, Draw);
-    vulkan::framework::BeginRenderPass(command, frame, renderPass, {g_WindowWidth, g_WindowHeight});
+    vulkan::framework::BeginRenderPass(command, frame, renderPass, g_Window);
 
     std::array pipeline = { g_Pipeline.fill, g_Pipeline.line };
     Draw(command, pipeline.data(), pipeline.size());
@@ -451,7 +501,7 @@ void keybutton(GLFWwindow *window, int key, int scancode, [[maybe_unused]]int ac
             else if(key == GLFW_KEY_C){
                 g_Game.MoveSelect(0, 0, 0, 1);
             }
-            UpdateUniform(g_VulkanDevice);
+            UpdateUniform(g_Allocator);
         }
     }
 }
@@ -507,7 +557,7 @@ void mousecursor(GLFWwindow *window, double xpos, double ypos){
         glm::vec2 offset = currentMouse - glm::vec2(g_MousePos);
         g_MousePos = glm::vec3(currentMouse, g_MousePos.z);
         g_Camera3d.ProcessMouseMovement(offset.x, offset.y);
-        g_Camera3d.UpdateUniform(g_VulkanDevice);
+        g_Camera3d.UpdateUniform(g_Allocator);
     }
     // else if(GLFW_PRESS == glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT)){
     //     mousecursor(window, xpos, ypos, g_MousePos.z);
@@ -533,9 +583,15 @@ void mousebutton(GLFWwindow *window,int button,int action,int mods){
             g_MousePos.z = std::min(xpos, ypos);
     }
     // if(action == GLFW_RELEASE && button == GLFW_MOUSE_BUTTON_LEFT){
-    //     PixelInfo info = g_PickingTexture.ReadPixel(g_VulkanDevice, glm::dvec2(xpos, ypos), g_VulkanQueue.graphics, g_VulkanPool);
+    //     PixelInfo info = g_PickingTexture.ReadPixel(g_VulkanDevice, glm::dvec2(xpos, ypos), g_Queue.graphics, g_VulkanPool);
     //     printf("info: %f, %f, %f\n", info.outColor.x, info.outColor.y, info.outColor.z);
     // }
+}
+void framebuffersizefun(GLFWwindow* window, int width, int height) {
+    vkDeviceWaitIdle(g_Device);
+    g_Window.width = width;
+    g_Window.height = height;
+    g_Renderer.RecreateSwapchain(g_Device, g_Allocator, g_Window);
 }
 void DestroyGraphicsPipeline(vk::Device device){
     device.destroyPipeline(g_Pipeline.fill);
@@ -543,100 +599,74 @@ void DestroyGraphicsPipeline(vk::Device device){
     device.destroyPipelineLayout(g_PipelineLayout);
 }
 void CreatePipelineLayout(vk::Device device){
-    std::array setlayout = { g_SetLayouts[0], g_SetLayouts[1], g_Game.GetDestriptorSetLayout() };
-    vk::PipelineLayoutCreateInfo pipelineLayoutInfo = vulkan::pipeline::initializers::pipelineLayoutCreateInfo(setlayout.size(), 1);
-    vk::PushConstantRange pushConstantRange = vulkan::pipeline::initializers::pushConstantRange(vk::ShaderStageFlagBits::eVertex, sizeof(PushConstant), 0);
-    pipelineLayoutInfo.pSetLayouts = setlayout.data();
-    pipelineLayoutInfo.pPushConstantRanges = &pushConstantRange;
-    g_PipelineLayout = device.createPipelineLayout(pipelineLayoutInfo);
+    std::array setlayouts = { g_SetLayouts[0], g_SetLayouts[1] };
+    auto pushConstantRange = vk::PushConstantRange(vk::ShaderStageFlagBits::eVertex, 0, sizeof(PushConstant));
+    g_PipelineLayout = device.createPipelineLayout(vk::PipelineLayoutCreateInfo({}, setlayouts, pushConstantRange));
 }
 void CreateGraphicsPipeline(vk::Device device, VkPipelineLayout layout){
-    vk::PipelineVertexInputStateCreateInfo inputState{};
-    std::array<vk::PipelineShaderStageCreateInfo,2> shaderStages;
-    auto bindingDescriptions = Vertex::inputBindingDescription(0);
+    vulkan::PipelineBuilder builder(device, layout, g_PipelineCache);
     auto attributeDescriptions = Vertex::inputAttributeDescriptions(0);
-    vk::PipelineViewportStateCreateInfo viewportState = vulkan::pipeline::initializers::pipelineViewportStateCreateInfo(1, 1);
-    vk::GraphicsPipelineCreateInfo info = vulkan::pipeline::initializers::pipelineCreateInfo(layout, g_VulkanRenderer.GetRenderPass());
-    const vk::ColorComponentFlags colorWriteMask = vk::ColorComponentFlagBits::eR| vk::ColorComponentFlagBits::eG | vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA;
-    vk::PipelineColorBlendAttachmentState blendAttachmentState = vulkan::pipeline::initializers::pipelineColorBlendAttachmentState(colorWriteMask, vk::False);
-    vk::PipelineColorBlendStateCreateInfo colorBlendState = vulkan::pipeline::initializers::pipelineColorBlendStateCreateInfo(1, &blendAttachmentState);
-    vk::PipelineMultisampleStateCreateInfo multisampleState = vulkan::pipeline::initializers::pipelineMultisampleStateCreateInfo(vk::SampleCountFlagBits::e1);
-    vk::PipelineDepthStencilStateCreateInfo depthStencilState = vulkan::pipeline::initializers::pipelineDepthStencilStateCreateInfo(vk::True, vk::True, vk::CompareOp::eLessOrEqual);
-    vk::PipelineInputAssemblyStateCreateInfo inputAssemblyState = vulkan::pipeline::initializers::pipelineInputAssemblyStateCreateInfo(vk::PrimitiveTopology::eTriangleList, vk::False);
-    vk::PipelineRasterizationStateCreateInfo rasterizationState = vulkan::pipeline::initializers::pipelineRasterizationStateCreateInfo(vk::PolygonMode::eFill, vk::CullModeFlagBits::eNone, vk::FrontFace::eCounterClockwise);
-    std::array<vk::DynamicState, 2> dynamicStateEnables = { vk::DynamicState::eViewport, vk::DynamicState::eScissor };
-    vk::PipelineDynamicStateCreateInfo dynamicState = vulkan::pipeline::initializers::pipelineDynamicStateCreateInfo(dynamicStateEnables.data(), static_cast<uint32_t>(dynamicStateEnables.size()));
-
-    inputState.sType =  vk::StructureType::ePipelineVertexInputStateCreateInfo;
-    inputState.vertexBindingDescriptionCount = 1;
-    inputState.pVertexBindingDescriptions = &bindingDescriptions;
-    inputState.pVertexAttributeDescriptions = attributeDescriptions.data();
-    inputState.vertexAttributeDescriptionCount = attributeDescriptions.size();
-    shaderStages[0] = vulkan::pipeline::tools::loadShader(device, RESOURCE_PATH"shaders/base.vert.spv", vk::ShaderStageFlagBits::eVertex);
-    shaderStages[1] = vulkan::pipeline::tools::loadShader(device, RESOURCE_PATH"shaders/base.frag.spv", vk::ShaderStageFlagBits::eFragment);
-    vk::PipelineRenderingCreateInfo renderingInfo;
-    if(g_VulkanDevice.IsEnableDynamicRendering()){
-        renderingInfo.colorAttachmentCount = 1;
-        renderingInfo.pColorAttachmentFormats = &g_VulkanRenderer.GetSurfaceFormat();
-        renderingInfo.depthAttachmentFormat = g_VulkanRenderer.GetDepthImage().GetFormat();
-        info.pNext = &renderingInfo;    
+    for (size_t i = 0; i < attributeDescriptions.size(); i++){
+        builder.add_vert_input_attribute(attributeDescriptions[i].location, attributeDescriptions[i].format, attributeDescriptions[i].offset);
     }
-    info.pStages = shaderStages.data();
-    info.stageCount = shaderStages.size();
-
-    info.pVertexInputState = &inputState;
-    info.pDynamicState = &dynamicState;
-    info.pViewportState = &viewportState;
-    info.pColorBlendState = &colorBlendState;
-    info.pMultisampleState = &multisampleState;
-    info.pDepthStencilState = &depthStencilState;
-    info.pInputAssemblyState = &inputAssemblyState;
-    info.pRasterizationState = &rasterizationState;
-    auto result = device.createGraphicsPipeline(g_PipelineCache, info);
-    if(result.result == vk::Result::eSuccess){        
-        g_Pipeline.fill = result.value;
-    }
-    inputAssemblyState.primitiveRestartEnable = vk::False;
-    inputAssemblyState.topology = vk::PrimitiveTopology::eLineList;
-    result = device.createGraphicsPipeline(g_PipelineCache, info);
+    auto result = builder.enable_depth_test(vk::CompareOp::eLessOrEqual)
+        .set_render_pass(g_Renderer.GetRenderPass())
+        .enable_dynamic_rendering(g_Renderer.GetSurfaceFormat(), DEPTH_FORMAT)
+        // .set_cull_mode(vk::CullModeFlagBits::eBack)
+        .set_topology(vk::PrimitiveTopology::eLineList)
+        .add_dynamic_state(vk::DynamicState::eViewport).add_dynamic_state(vk::DynamicState::eScissor)
+        .add_vertex_input_binding(0, sizeof(Vertex))
+        .add_vertex_shader(RESOURCE_PATH"shaders/base.vert.spv")
+        .add_fragment_shader(RESOURCE_PATH"shaders/base.frag.spv").build();
     if(result.result == vk::Result::eSuccess){
         g_Pipeline.line = result.value;
     }
-    device.destroyShaderModule(shaderStages[0].module);
-    device.destroyShaderModule(shaderStages[1].module);
-}
-void CreateCoordinateSystem(const vulkan::Device&device){
-    std::vector<Vertex> vertices;
-    Vertex v;
-    v.color = glm::vec3(0, 5, 0);
-    v.pos = glm::vec4(0, -5, 0, 0);
-    vertices.push_back(v);
-    v.pos = glm::vec4(0, 5, 0, 0);
-    vertices.push_back(v);
+    else{
+        VK_CHECK(result.result);
+        VK_CHECK_LOG(result.result);
+    }
 
-    v.color = glm::vec3(5, 0, 0);
-    v.pos = glm::vec4(-5, 0, 0, 0);
-    vertices.push_back(v);
-    v.pos = glm::vec4(5, 0, 0, 0);
-    vertices.push_back(v);
-
-    v.color = glm::vec4(0, 0, 5, 0);
-    v.pos = glm::vec4(0, 0, -5, 0);
-    vertices.push_back(v);
-    v.pos = glm::vec4(0, 0, 5, 0);
-    vertices.push_back(v);
-
-    v.color = glm::vec3(1, 1, 0);
-    v.pos = glm::vec4(0, 0, 0, -5);//w轴必须在某种视角下才能看到
-    vertices.push_back(v);
-    v.pos = glm::vec4(0, 0, 0, 5);
-    vertices.push_back(v);
-    if(!g_CoordinateSystem.IsVaildIndex() || !g_CoordinateSystem.IsVaildVertex()){
-        g_CoordinateSystem.CreateVertexBuffer(device, vertices.data(), sizeof(Vertex) * vertices.size(), vertices.size(), g_VulkanQueue.graphics, g_VulkanPool);
+    result = builder.set_topology(vk::PrimitiveTopology::eTriangleList)
+        .add_vertex_shader(RESOURCE_PATH"shaders/base.vert.spv")
+        .add_fragment_shader(RESOURCE_PATH"shaders/base.frag.spv").build();
+    if(result.result == vk::Result::eSuccess){
+        g_Pipeline.fill = result.value;
     }
     else{
-        g_CoordinateSystem.UpdateVertexData(device, vertices.data(), g_VulkanQueue.graphics, g_VulkanPool);
+        VK_CHECK(result.result);
+        VK_CHECK_LOG(result.result);
     }
+}
+void PushAxis(const glm::vec4&axis, std::vector<Vertex>&vertices){
+    Vertex v;
+    const glm::vec4 origin = glm::vec4(0);
+    if(axis.w){
+        v.color = glm::vec3(5, 0, 5);
+    }
+    else{
+        v.color = glm::vec3(axis);
+    }
+    v.pos = axis;
+    vertices.push_back(v);
+    v.pos = origin;
+    vertices.push_back(v);
+
+    v.color = v.color / 10.0f;
+    vertices.push_back(v);
+    v.pos = axis * -1.0f;
+    vertices.push_back(v);
+}
+void CreateCoordinateSystem(vk::Device device, vma::Allocator allocator){
+    std::vector<Vertex> vertices;
+    PushAxis(glm::vec4(5, 0, 0, 0), vertices);
+    PushAxis(glm::vec4(0, 5, 0, 0), vertices);
+    PushAxis(glm::vec4(0, 0, 5, 0), vertices);
+    PushAxis(glm::vec4(0, 0, 0, 5), vertices);
+    if(g_CoordinateSystem.index == VK_NULL_HANDLE || g_CoordinateSystem.vertex == VK_NULL_HANDLE){
+        vulkan::MeshBuilder builder(allocator, sizeof(Vertex) * vertices.size());
+        g_CoordinateSystem = builder.add_transfer_usage_flags().set_vertex_count(vertices.size()).build();
+    }
+    g_CoordinateSystem.vertex.update(device, allocator, vertices.data(), g_Queue.graphics, g_VulkanPool.command);
 }
 void SetupDescriptorSetLayout(vk::Device device){
     std::array bindings = {
@@ -653,27 +683,30 @@ void Setup(GLFWwindow *window){
     glfwSetScrollCallback(window, mousescroll);
     glfwSetCursorPosCallback(window, mousecursor);
     glfwSetMouseButtonCallback(window, mousebutton);
+    glfwSetFramebufferSizeCallback(window, framebuffersizefun);
 
-    SetupDescriptorSetLayout(g_VulkanDevice);
+    SetupDescriptorSetLayout(g_Device.device);
     
+    CreateCoordinateSystem(g_Device.device, g_Allocator);
 
-    CreateCoordinateSystem(g_VulkanDevice);
-
-    g_PipelineCache.Create(g_VulkanDevice, "GraphicsPipelineCache");
+    vulkan::PipelineCacheBuilder builder(g_Device.device);
+    g_PipelineCache = builder.set_cache_file("GraphicsPipelineCache").build();
 
     g_Game.SetBanCount(1);
     g_Game.SetMarksCount(1);
-    g_Game.Setup(g_VulkanDevice, g_VulkanQueue.graphics, g_VulkanPool);
+    g_Game.Setup(g_Device, g_Allocator, g_Queue.graphics, g_VulkanPool);
 
-    g_Sets = g_VulkanPool.AllocateDescriptorSets(g_VulkanDevice, {g_SetLayouts[0], g_SetLayouts[1]});
+    vk::Device device = g_Device.device;
+    g_Sets = device.allocateDescriptorSets(vk::DescriptorSetAllocateInfo(g_VulkanPool.descriptor, g_SetLayouts));
 
-    CreateMVPUBO(g_VulkanDevice);
 
-    CreatePipelineLayout(g_VulkanDevice);
-    CreateGraphicsPipeline(g_VulkanDevice, g_PipelineLayout);
+    CreateMVPUBO(g_Device.device, g_Allocator);
 
-    g_Camera3d.CreateUniform(g_VulkanDevice);
-    g_Camera3d.UpdateUniform(g_VulkanDevice);
+    CreatePipelineLayout(g_Device.device);
+    CreateGraphicsPipeline(g_Device.device, g_PipelineLayout);
+
+    g_Camera3d.CreateUniform(g_Allocator);
+    g_Camera3d.UpdateUniform(g_Allocator);
 
     std::vector bindings = {
         vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eUniformBuffer, 1, vk::ShaderStageFlagBits::eVertex)
@@ -681,8 +714,8 @@ void Setup(GLFWwindow *window){
     std::vector mvp_bindings = {
         vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eVertex)
     };
-    vulkan::framework::UpdateDescriptorSets(g_VulkanDevice, bindings, { g_Camera3d.GetUniform() }, {}, g_Sets[0]);
-    vulkan::framework::UpdateDescriptorSets(g_VulkanDevice, mvp_bindings, { g_MvpUbo }, {}, g_Sets[1]);
+    vulkan::framework::UpdateDescriptorSets(g_Device.device, bindings, { g_Camera3d.GetUniform() }, g_Sets[0]);
+    vulkan::framework::UpdateDescriptorSets(g_Device.device, mvp_bindings, { g_MvpUbo }, g_Sets[1]);
 
     //imgui
     IMGUI_CHECKVERSION();
@@ -692,20 +725,23 @@ void Setup(GLFWwindow *window){
     ImGui::StyleColorsDark();
 
     ImGui_ImplGlfw_InitForVulkan(window, true);
-    g_ImGui.Setup(g_VulkanDevice, g_VulkanPool);
-    g_ImGui.CreateFont(RESOURCE_PATH"fonts/SourceHanSerifCN-Bold.otf", g_VulkanQueue.graphics, g_VulkanPool);
-    g_ImGui.CreatePipeline(g_VulkanRenderer.GetSurfaceFormat(), g_VulkanRenderer.GetDepthImage().GetFormat(), g_VulkanRenderer.GetRenderPass(), g_PipelineCache);
+    g_ImGui.Setup(g_Device.device, g_Renderer.GetSwapchainSize(), g_VulkanPool.descriptor);
+    g_ImGui.CreateFont(g_Device.device, g_Allocator, RESOURCE_PATH"fonts/SourceHanSerifCN-Bold.otf", g_Queue.graphics, g_VulkanPool.command);
+    g_ImGui.CreatePipeline(g_Device.device, g_Renderer.GetSurfaceFormat(), g_Renderer.GetDepthImage().format, g_Renderer.GetRenderPass(), g_PipelineCache);
 }
-void Cleanup(const vulkan::Device&device){
+void Cleanup(vk::Device device, vma::Allocator allocator){
     vk::Device dev = device;
     for (size_t i = 0; i < g_SetLayouts.size(); i++){    
         dev.destroyDescriptorSetLayout(g_SetLayouts[i]);
     }
     ImGui_ImplGlfw_Shutdown();
-    g_ImGui.Cleanup();
+    g_ImGui.Cleanup(device, allocator);
+    g_Game.Cleanup(device, allocator);
+    g_CoordinateSystem.destroy(allocator);
     DestroyGraphicsPipeline(device);
-    g_PipelineCache.Destroy(device, "GraphicsPipelineCache");
-    g_Camera3d.DestroyUniform(device);
+    allocator.destroyBuffer(g_MvpUbo.buffer, g_MvpUbo.allocation);
+    vulkan::destroy_pipeline_cache(device, g_PipelineCache, "GraphicsPipelineCache");
+    g_Camera3d.DestroyUniform(allocator);
 }
 void RecreateSwapchain(void *userData){
     GLFWwindow* window = (GLFWwindow*)userData;
@@ -714,85 +750,131 @@ void RecreateSwapchain(void *userData){
         glfwGetFramebufferSize(window, &width, &height);
         glfwWaitEvents();
     }while(width <= 0 || height <= 0);
-    g_VulkanDevice.waitIdle();
-    g_WindowWidth = width;
-    g_WindowHeight = height;
-    //想不调用vkDeviceWaitIdle重建交换链也行, 在重新创建交换链时, VkSwapchainCreateInfoKHR的结构体中oldSwapChain设置为原来的交换链
-    g_VulkanRenderer.CleanupSwapchain();
-    g_VulkanRenderer.CreateSwapchain(g_WindowWidth, g_WindowHeight);
-    g_VulkanRenderer.CreateDepthImage();
-    if(!g_VulkanDevice.IsEnableDynamicRendering()){
-        g_VulkanRenderer.CreateFrameBuffer();
-    }
+    vkDeviceWaitIdle(g_Device);
+    g_Window.width = width;
+    g_Window.height = height;
+    g_Renderer.RecreateSwapchain(g_Device, g_Allocator, g_Window);
 }
 void proccessInput(GLFWwindow *window){
     //该用按键吧wsad鼠标的四个方向，qe鼠标的上下移动，但只+=
 }
 void display(GLFWwindow* window){
-    g_VulkanDevice.waitIdle();
-    if(g_VulkanDevice.IsEnableDynamicRendering()){
-        g_VulkanRenderer.DynamicRendering(g_VulkanDevice, g_VulkanQueue, RecordCommand, RecreateSwapchain, window);
+    if(g_Device.physical_device.is_extension_present(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME)){
+        g_Renderer.Rendering(g_Device.device, g_Queue, RecordCommand, RecreateSwapchain, window);
     }
     else{
-        g_VulkanRenderer.Render(g_VulkanDevice, g_VulkanQueue, RecordCommand, RecreateSwapchain, window);
+        g_Renderer.Render(g_Device.device, g_Queue, RecordCommand, RecreateSwapchain, window);
     }
 }
 bool SelectPhysicalDevice(vk::PhysicalDevice physicalDevice){
     vk::PhysicalDeviceProperties physicalDeviceProperties = physicalDevice.getProperties();
-    return physicalDeviceProperties.deviceType == vk::PhysicalDeviceType::eIntegratedGpu;
+    return physicalDeviceProperties.deviceType == vk::PhysicalDeviceType::eDiscreteGpu;
+    //return physicalDeviceProperties.deviceType == vk::PhysicalDeviceType::eIntegratedGpu;
 }
-void SetupVulkan(GLFWwindow *window){
-    uint32_t count;
-    const char** instanceExtension = glfwGetRequiredInstanceExtensions(&count);
-    std::vector<const char*> extensions(instanceExtension, instanceExtension + count);
-#ifndef NDEBUG
-    g_VulkanDevice.EnableValidation();
+bool SetupVulkan(GLFWwindow *window){
+    if (volkInitialize() != VK_SUCCESS){
+        spdlog::error("Cannot load Vulkan loader.");
+        return false;
+    }
+    VULKAN_HPP_DEFAULT_DISPATCHER.init(vkGetInstanceProcAddr);
+    vkb::InstanceBuilder builder;
+    const uint32_t minimum_instance_version = VK_MAKE_VERSION(1, 3, 0), minimum_api_version = VK_API_VERSION_1_3;
+#ifdef NDEBUG
+    auto inst_ret = builder.set_minimum_instance_version(minimum_instance_version).set_app_name("Demo").build();
+#else
+    auto inst_ret = builder.set_minimum_instance_version(minimum_instance_version).set_app_name("Demo").request_validation_layers().use_default_debug_messenger().build();
 #endif
-    g_VulkanDevice.CreateInstance(extensions);
-    if(!g_VulkanDevice.SelectPhysicalDevice(SelectPhysicalDevice)){
-        spdlog::error("No suitable graphics card!");
-        glfwSetWindowShouldClose(window, true);
-        return;
+    if (!inst_ret) {
+        spdlog::error("Failed to create Vulkan instance. Error:{}", inst_ret.error().message());
+        return false;
     }
-    g_VulkanDevice.EnableDynamicRendering();
-    VkSurfaceKHR surface;
-    glfwCreateWindowSurface(g_VulkanDevice.GetInstance(), window, nullptr, &surface);
-    g_VulkanRenderer.SetSurface(surface);
-    //版本较低时, 需要开启设备扩展:VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME
-    g_VulkanDevice.CreateDevice(g_VulkanRenderer.GetSurface());
-    g_VulkanDevice.CreateAllocator();
-    g_VulkanPool.CreatePool(g_VulkanDevice, 10, vk::CommandPoolCreateFlagBits::eTransient | vk::CommandPoolCreateFlagBits::eResetCommandBuffer);
-    g_VulkanRenderer.Setup(g_VulkanDevice, g_WindowWidth, g_WindowHeight, g_VulkanPool);
-    g_VulkanQueue.CreateQueue(g_VulkanDevice, g_VulkanRenderer.GetSurface());
-    const char *deviceType;
-    vk::PhysicalDeviceProperties physicalDeviceProperties = g_VulkanDevice.GetPhysicalDeviceProperties();
-    switch (physicalDeviceProperties.deviceType){
-    case vk::PhysicalDeviceType::eCpu:
-        deviceType = "CPU";
-        break;
-    case vk::PhysicalDeviceType::eDiscreteGpu:
-        deviceType = "DISCRETE GPU";
-        break;
-    case vk::PhysicalDeviceType::eIntegratedGpu:
-        deviceType = "INTEGRATED GPU";
-        break;
-    case vk::PhysicalDeviceType::eVirtualGpu:
-        deviceType = "VIRTUAL GPU";
-        break;
-    default:
-        deviceType = "OTHER";
-        break;
+    g_Instance = inst_ret.value();
+    volkLoadInstance(g_Instance);
+    glfwCreateWindowSurface(g_Instance, window, nullptr, &g_Surface);
+
+    vkb::PhysicalDeviceSelector selector{ g_Instance };
+    auto phys_ret = selector.set_surface(g_Surface)
+                        .set_minimum_version(minimum_api_version)
+                        .add_required_extension(VK_KHR_SWAPCHAIN_EXTENSION_NAME)
+                        .set_required_features_13({.dynamicRendering = true}).select();
+    if (!phys_ret) {
+        spdlog::error("Failed to select Vulkan Physical Device. Error:{}", phys_ret.error().message());
+        if (phys_ret.error() == vkb::PhysicalDeviceError::no_suitable_device) {
+            const auto& detailed_reasons = phys_ret.detailed_failure_reasons();
+            if (!detailed_reasons.empty()) {
+                spdlog::error("GPU Selection failure reasons:");
+                for (const std::string& reason : detailed_reasons) {
+                    spdlog::error("{} ", reason);
+                }
+            }
+        }
+        return false;
     }
-	printf("gpu name:%s, gpu type:%s\n", physicalDeviceProperties.deviceName, deviceType);
-    spdlog::info("API version: {}.{}.{} (raw 0x{:08X})", VK_API_VERSION_MAJOR(physicalDeviceProperties.apiVersion), VK_API_VERSION_MINOR(physicalDeviceProperties.apiVersion), VK_API_VERSION_PATCH(physicalDeviceProperties.apiVersion),physicalDeviceProperties.apiVersion);
-    spdlog::info("device type:{}, device name:{}", deviceType, physicalDeviceProperties.deviceName.data());
+
+    vkb::DeviceBuilder device_builder{ phys_ret.value() };
+    auto dev_ret = device_builder.build();
+    if (!dev_ret) {
+        spdlog::error("Failed to create Vulkan device. Error:{}", dev_ret.error().message());
+        return false;
+    }
+    g_Device = dev_ret.value();
+    volkLoadDevice(g_Device);
+    VULKAN_HPP_DEFAULT_DISPATCHER.init(g_Instance.instance, vkGetInstanceProcAddr, g_Device.device, vkGetDeviceProcAddr);
+
+    vma::VulkanFunctions vmaFns;
+    vma::AllocatorCreateInfo ci{};
+    ci.device         = g_Device;
+    ci.instance       = g_Instance;
+    ci.pVulkanFunctions = &vmaFns;
+    ci.physicalDevice = g_Device.physical_device;
+    ci.vulkanApiVersion = minimum_api_version;
+    vk::Result vmaRes = vma::importVulkanFunctionsFromVolk(&ci, &vmaFns);
+    if (vmaRes != vk::Result::eSuccess) {
+        spdlog::error("VMA: import functions from volk failed");
+        return false;
+    }
+    g_Allocator = vma::createAllocator(ci);
+
+    auto queue_ret = g_Device.get_queue(vkb::QueueType::graphics);
+    if (!queue_ret) {
+        spdlog::error("Failed to get graphics queue. Error:{}", queue_ret.error().message());
+        return false;
+    }
+    g_Queue.present = queue_ret.value();
+    g_Queue.graphics = queue_ret.value();
+    
+    vk::Device device = g_Device.device;
+    g_VulkanPool.command = device.createCommandPool(vk::CommandPoolCreateInfo(vk::CommandPoolCreateFlagBits::eResetCommandBuffer|vk::CommandPoolCreateFlagBits::eTransient));
+    std::vector<vk::DescriptorPoolSize> descriptorPoolSize = {
+        { vk::DescriptorType::eCombinedImageSampler, 2 },
+        { vk::DescriptorType::eUniformBuffer, 2 },
+        { vk::DescriptorType::eStorageBuffer, 1 },
+    };
+    //maxSets为描述符布局数量
+    g_VulkanPool.descriptor = device.createDescriptorPool(vk::DescriptorPoolCreateInfo({}, 7, descriptorPoolSize));
+
+    g_Renderer.Setup(g_Device, g_Allocator, g_Window, g_VulkanPool.command);
+    
+    vk::PhysicalDevice physicalDevice = g_Device.physical_device.physical_device;
+    auto props = physicalDevice.getProperties();
+	printf("gpu name:%s, gpu type:%s\n", props.deviceName.data(), vk::to_string(props.deviceType).c_str());
+
+    spdlog::info("GPU: {} ({})", props.deviceName.data(), vk::to_string(props.deviceType));
+    spdlog::info("API: {}.{}.{}", VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion), VK_API_VERSION_PATCH(props.apiVersion));
+    return true;
 }
 void CleanupVulkan(){
-    g_VulkanPool.Cleanup(g_VulkanDevice);
+    vkDestroyCommandPool(g_Device, g_VulkanPool.command, VK_NULL_HANDLE);
+    vkDestroyDescriptorPool(g_Device, g_VulkanPool.descriptor, VK_NULL_HANDLE);
 
-    g_VulkanRenderer.Cleanup();
+    g_Renderer.Cleanup(g_Device.device, g_Allocator);
 
-    g_VulkanDevice.Cleanup();
+    g_Allocator.destroy();
+
+    vkDestroySurfaceKHR(g_Instance.instance, g_Surface, VK_NULL_HANDLE);
+
+    vkb::destroy_device(g_Device);
+    vkb::destroy_instance(g_Instance);
 }
 glm::uvec2 GetScreenSize(){
     GLFWmonitor* primary = glfwGetPrimaryMonitor();
@@ -863,10 +945,10 @@ int main()
         return -1;
     }
     auto screenSize = GetScreenSize();
-    g_WindowWidth = std::min(screenSize.x, screenSize.y) * .75;
-    g_WindowHeight = g_WindowWidth;
+    g_Window.width = std::min(screenSize.x, screenSize.y) * .75;
+    g_Window.height = g_Window.width;
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-    GLFWwindow* window = glfwCreateWindow(g_WindowWidth, g_WindowHeight, "demo", NULL, NULL);
+    GLFWwindow* window = glfwCreateWindow(g_Window.width, g_Window.height, "demo", NULL, NULL);
     if (!glfwVulkanSupported()){
         const char* desc = nullptr;
         int err = glfwGetError(&desc);
@@ -898,8 +980,8 @@ int main()
     }
 	glfwTerminate();
 
-    g_VulkanDevice.waitIdle();
-    Cleanup(g_VulkanDevice);
+    vkDeviceWaitIdle(g_Device);
+    Cleanup(g_Device.device, g_Allocator);
     CleanupVulkan();
     spdlog::shutdown();
     return 0;

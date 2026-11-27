@@ -1,157 +1,87 @@
-#include "pool.hpp"
 #include "renderer.hpp"
 namespace vulkan{
     void Synchronize::Destroy(vk::Device device){
         device.destroyFence(fences);
         device.destroySemaphore(imageAcquired);
         device.destroySemaphore(renderComplete);
-        // for (size_t i = 0; i < fences.size(); ++i){
-        //     device.destroyFence(fences[i]);
-        //     device.destroySemaphore(imageAcquired[i]);
-        //     device.destroySemaphore(renderComplete[i]);
-        // }
     }
     void Synchronize::Create(vk::Device device){
-        vk::FenceCreateInfo finfo = {};
-        finfo.sType = vk::StructureType::eFenceCreateInfo;
-        finfo.flags = vk::FenceCreateFlagBits::eSignaled;
-        vk::SemaphoreCreateInfo info = {};
-        info.sType = vk::StructureType::eSemaphoreCreateInfo;
-        fences = device.createFence(finfo);
-        imageAcquired = device.createSemaphore(info);
-        renderComplete = device.createSemaphore(info);
-        // fences.resize(count);
-        // imageAcquired.resize(count);
-        // renderComplete.resize(count);
-        // for (size_t i = 0; i < count; ++i) {
-        // 	fences[i] = device.createFence(finfo);
-        // 	imageAcquired[i] = device.createSemaphore(info);
-        // 	renderComplete[i] = device.createSemaphore(info);
-        // }
+        fences = device.createFence(vk::FenceCreateInfo(vk::FenceCreateFlagBits::eSignaled));
+        imageAcquired = device.createSemaphore(vk::SemaphoreCreateInfo());
+        renderComplete = device.createSemaphore(vk::SemaphoreCreateInfo());
     }
-    void Renderer::Cleanup(){
-        vk::Device dev = *mDevice;
-        dev.destroyRenderPass(renderPass);
-        for (auto&it:synchronize){
-            it.Destroy(*mDevice);
-        }
-        CleanupSwapchain();
-        auto instance = mDevice->GetInstance();
-        instance.destroySurfaceKHR(surface);
-    }
-    Renderer::Renderer(){
-    }
-    Renderer::~Renderer(){
-        
-    }
-    void Renderer::CleanupSwapchain(){
-        vk::Device dev = *mDevice;
-        depthStencil.Destroy(*mDevice);
-        for (auto&it:framebuffers){
-            dev.destroyFramebuffer(it);
-        }
-        swapchain.Cleanup(*mDevice);
-    }
-    void Renderer::CreateSwapchain(uint32_t width, uint32_t height){
-        swapchain.Create(*mDevice, surface, width, height);
-    }
-    void Renderer::CreateDepthImage(){
-        vk::Extent3D size;
-        auto swapchainExtent = GetSwapchainSize();
-        size.depth = 1;
-        size.width = swapchainExtent.width;
-        size.height = swapchainExtent.height;
-        depthStencil.SetAspectMask(vk::ImageAspectFlagBits::eDepth|vk::ImageAspectFlagBits::eStencil);
-        depthStencil.Create(*mDevice, size, vk::ImageUsageFlagBits::eDepthStencilAttachment, DEPTH_FORMAT);
-        depthStencil.CreateView(*mDevice);
-    }
-    void Renderer::CreateFrameBuffer(){
-        auto swapchainExtent = GetSwapchainSize();
-        framebuffers.resize(swapchain.GetImageSize());
-        std::array<vk::ImageView, 2>frameBufferAttachments;
+    void Renderer::Cleanup(vk::Device device, vma::Allocator allocator){
+        DestroySynchronize(device);
+        DestroyFrameBuffer(device);
+        depthStencil.destroy(device, allocator);
+        multiSampled.destroy(device, allocator);
 
-        frameBufferAttachments[1] = depthStencil.GetView();
+        auto swapchain_image_views = mSwapchain.get_image_views().value();
+        mSwapchain.destroy_image_views(swapchain_image_views);
+        vkb::destroy_swapchain(mSwapchain);
+        device.destroyRenderPass(renderPass);
+        for (auto&pool:commandPool){
+            device.destroyCommandPool(pool);
+        }   
+    }
+    void Renderer::CreateDepthImage(vk::Device device, vma::Allocator allocator){
+        vulkan::ImageBuilder builder(device, allocator, mSwapchain.extent.width, mSwapchain.extent.height, vk::ImageUsageFlagBits::eDepthStencilAttachment, DEPTH_FORMAT);
+        depthStencil = builder.set_aspect_mask(vk::ImageAspectFlagBits::eDepth|vk::ImageAspectFlagBits::eStencil).set_sample_count(sampleCount).need_view().build();
+    }
+    void Renderer::CreateFrameBuffer(vk::Device device){
+        framebuffers.resize(mSwapchain.image_count);
+        auto imageView = mSwapchain.get_image_views().value();
+        std::array<vk::ImageView, 2> frameBufferAttachments = { imageView[0], depthStencil.view };
 
         vk::FramebufferCreateInfo info = {};
-        info.sType = vk::StructureType::eFramebufferCreateInfo;
         info.layers = 1;
         info.renderPass = renderPass;
-        info.width = swapchainExtent.width;
-        info.height = swapchainExtent.height;
+        info.width = mSwapchain.extent.width;
+        info.height = mSwapchain.extent.height;
         info.pAttachments = frameBufferAttachments.data();
         info.attachmentCount = frameBufferAttachments.size();
-        vk::Device dev = *mDevice;
         for (size_t i = 0; i < framebuffers.size(); ++i){
-            frameBufferAttachments[0] = swapchain.GetImage(i).GetView();
-            framebuffers[i] = dev.createFramebuffer(info);
+            frameBufferAttachments[0] = imageView[i];
+            framebuffers[i] = device.createFramebuffer(info);
         }
     }
+    void Renderer::CreateFrameBufferForMsaa(vk::Device device){
+        framebuffers.resize(mSwapchain.image_count);
+        auto imageView = mSwapchain.get_image_views().value();
+        std::array<vk::ImageView, 3> frameBufferAttachments = { multiSampled.view, imageView[0], depthStencil.view };
+
+        vk::FramebufferCreateInfo info = {};
+        info.layers = 1;
+        info.renderPass = renderPass;
+        info.width = mSwapchain.extent.width;
+        info.height = mSwapchain.extent.height;
+        info.pAttachments = frameBufferAttachments.data();
+        info.attachmentCount = frameBufferAttachments.size();
+        for (size_t i = 0; i < framebuffers.size(); ++i){
+            frameBufferAttachments[1] = imageView[i];
+            framebuffers[i] = device.createFramebuffer(info);
+        }
+    }
+    void vulkan::Renderer::CreateMultiSampledImage(vk::Device device, vma::Allocator allocator){
+        vulkan::ImageBuilder builder(device, allocator, mSwapchain.extent.width, mSwapchain.extent.height, vk::ImageUsageFlagBits::eColorAttachment|vk::ImageUsageFlagBits::eTransientAttachment, (vk::Format)mSwapchain.image_format);
+        multiSampled = builder.set_sample_count(sampleCount).need_view().build();
+    }
     void Renderer::CreateSynchronize(vk::Device device){
-        synchronize.resize(swapchain.GetImageSize());
+        synchronize.resize(mSwapchain.image_count);
         for (auto&it:synchronize){
             it.Create(device);
         }
     }
-    // void RenderEngine::CreateRenderPass(vk::Device device) {
-    //     std::array<vk::SubpassDependency2, 1> dependencies = {};
-    //     dependencies[0].sType = vk::StructureType::eSubpassDependency2;
-    //     dependencies[0].dstSubpass = 0;
-    //     dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
-    //     dependencies[0].srcAccessMask = vk::AccessFlagBits::eNoneKHR;
-    //     dependencies[0].srcStageMask = vk::PipelineStageFlagBits::eColorAttachmentOutput;
-    //     dependencies[0].dstStageMask = vk::PipelineStageFlagBits::eColorAttachmentOutput;
-    //     dependencies[0].dstAccessMask = vk::AccessFlagBits::eColorAttachmentRead | vk::AccessFlagBits::eColorAttachmentWrite;
-
-    //     vk::AttachmentReference2 colorAttachmentRef{};
-    //     colorAttachmentRef.sType = vk::StructureType::eAttachmentReference2;
-    //     colorAttachmentRef.attachment = 0;
-    //     colorAttachmentRef.layout = vk::ImageLayout::eColorAttachmentOptimal;
-
-    //     vk::AttachmentReference2 depthAttachmentRef{};
-    //     depthAttachmentRef.sType = vk::StructureType::eAttachmentReference2;
-    //     depthAttachmentRef.attachment = 1;
-    //     depthAttachmentRef.layout = vk::ImageLayout::eDepthStencilAttachmentOptimal;
-
-    //     std::array<vk::SubpassDescription2, 1> subpasses = {};
-    //     subpasses[0].sType = vk::StructureType::eSubpassDescription2;
-    //     subpasses[0].pipelineBindPoint = vk::PipelineBindPoint::eGraphics;
-    //     subpasses[0].colorAttachmentCount = 1;
-    //     subpasses[0].pColorAttachments = &colorAttachmentRef;
-    //     subpasses[0].pDepthStencilAttachment = &depthAttachmentRef;
-
-    //     std::array<vk::AttachmentDescription2, 2> attachments = {};
-        
-    //     attachments[0].sType = vk::StructureType::eAttachmentDescription2;
-    //     attachments[0].format = swapchain.surfaceFormat.format;
-    //     attachments[0].samples = vk::SampleCountFlagBits::e1;
-    //     attachments[0].loadOp = vk::AttachmentLoadOp::eClear;
-    //     attachments[0].storeOp = vk::AttachmentStoreOp::eStore;
-    //     attachments[0].stencilLoadOp = vk::AttachmentLoadOp::eDontCare;
-    //     attachments[0].stencilStoreOp = vk::AttachmentStoreOp::eDontCare;
-    //     attachments[0].initialLayout = vk::ImageLayout::eUndefined;
-    //     attachments[0].finalLayout = vk::ImageLayout::ePresentSrcKHR;
-
-    //     attachments[1].sType = vk::StructureType::eAttachmentDescription2;
-    //     attachments[1].format = DEPTH_FORMAT;
-    //     attachments[1].samples = vk::SampleCountFlagBits::e1;
-    //     attachments[1].loadOp = vk::AttachmentLoadOp::eClear;
-    //     attachments[1].storeOp = vk::AttachmentStoreOp::eDontCare;
-    //     attachments[1].stencilLoadOp = vk::AttachmentLoadOp::eClear;
-    //     attachments[1].stencilStoreOp = vk::AttachmentStoreOp::eDontCare;
-    //     attachments[1].initialLayout = vk::ImageLayout::eUndefined;  // 显式设置初始布局
-    //     attachments[1].finalLayout = vk::ImageLayout::eDepthStencilAttachmentOptimal;
-
-    //     vk::RenderPassCreateInfo2 createInfo{};
-    //     createInfo.sType = vk::StructureType::eRenderPassCreateInfo2;
-    //     createInfo.attachmentCount = static_cast<uint32_t>(attachments.size());
-    //     createInfo.pAttachments = attachments.data();
-    //     createInfo.subpassCount = static_cast<uint32_t>(subpasses.size());
-    //     createInfo.pSubpasses = subpasses.data();
-    //     createInfo.dependencyCount = static_cast<uint32_t>(dependencies.size());
-    //     createInfo.pDependencies = dependencies.data();
-
-    //     renderPass = device.createRenderPass2(createInfo);
-    // }
+    void Renderer::DestroyFrameBuffer(vk::Device device){
+        for (auto&it:framebuffers){
+            device.destroyFramebuffer(it);
+        }
+    }
+    void Renderer::DestroySynchronize(vk::Device device){
+        for (auto&it:synchronize){
+            it.Destroy(device);
+        }
+    }
     void Renderer::CreateRenderPass(vk::Device device){
         std::array<vk::SubpassDependency, 1> dependency = {};
         dependency[0].setDstSubpass(0);
@@ -178,7 +108,7 @@ namespace vulkan{
         // subPass[0].pPreserveAttachments = VK_NULL_HANDLE;//保留的附着, 用于在子流程之间传递数据
         
         std::array<vk::AttachmentDescription, 2>attachmentDescription = {};
-        attachmentDescription[0].format = swapchain.GetSurfaceFormat();
+        attachmentDescription[0].format = (vk::Format)mSwapchain.image_format;
         attachmentDescription[0].samples = vk::SampleCountFlagBits::e1;
         attachmentDescription[0].loadOp = vk::AttachmentLoadOp::eClear;
         attachmentDescription[0].storeOp = vk::AttachmentStoreOp::eStore;
@@ -197,7 +127,6 @@ namespace vulkan{
         attachmentDescription[1].finalLayout = depthAttachmentRef.layout;
         
         vk::RenderPassCreateInfo info = {};
-        info.sType = vk::StructureType::eRenderPassCreateInfo;
         info.pSubpasses = subPass.data();
         info.subpassCount = subPass.size();
         info.pDependencies = dependency.data();
@@ -206,138 +135,195 @@ namespace vulkan{
         info.attachmentCount = attachmentDescription.size();
         renderPass = device.createRenderPass(info);
     }
-    vk::Result Renderer::Present(uint32_t imageIndex, const vk::Queue present, const vk::Semaphore&renderComplete){
-        vk::SwapchainKHR swapchain = this->swapchain;
-        vk::PresentInfoKHR presentInfo = {};
-        presentInfo.sType = vk::StructureType::ePresentInfoKHR;
-        presentInfo.pImageIndices = &imageIndex;
-        presentInfo.swapchainCount = 1;
-        presentInfo.pSwapchains = &swapchain;
-        presentInfo.waitSemaphoreCount = 1;
-        presentInfo.pWaitSemaphores = &renderComplete;
-        return present.presentKHR(presentInfo);
+    void Renderer::CreateRenderPassForMsaa(vk::Device device){
+        vk::AttachmentReference colorReference = {};
+        colorReference.attachment = 0;
+        colorReference.layout = vk::ImageLayout::eColorAttachmentOptimal;
+
+        vk::AttachmentReference depthReference = {};
+        depthReference.attachment = 2;
+        depthReference.layout = vk::ImageLayout::eDepthStencilAttachmentOptimal;
+
+        // Resolve attachment reference for the color attachment
+        vk::AttachmentReference resolveReference = {};
+        resolveReference.attachment = 1;
+        resolveReference.layout = vk::ImageLayout::eColorAttachmentOptimal;
+        
+        vk::SubpassDescription subpass = {};
+        subpass.pipelineBindPoint = vk::PipelineBindPoint::eGraphics;
+        subpass.colorAttachmentCount = 1;
+        subpass.pColorAttachments = &colorReference;
+        // Pass our resolve attachments to the sub pass
+        subpass.pResolveAttachments = &resolveReference;
+        subpass.pDepthStencilAttachment = &depthReference;
+        
+        std::array<vk::SubpassDependency, 2> dependencies{};
+
+        // Depth attachment
+        dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+        dependencies[0].dstSubpass = 0;
+        dependencies[0].srcStageMask = vk::PipelineStageFlagBits::eEarlyFragmentTests | vk::PipelineStageFlagBits::eLateFragmentTests;
+        dependencies[0].dstStageMask = vk::PipelineStageFlagBits::eEarlyFragmentTests | vk::PipelineStageFlagBits::eLateFragmentTests;
+        dependencies[0].srcAccessMask = vk::AccessFlagBits::eDepthStencilAttachmentWrite;
+        dependencies[0].dstAccessMask = vk::AccessFlagBits::eDepthStencilAttachmentWrite | vk::AccessFlagBits::eDepthStencilAttachmentRead;
+        // dependencies[0].dependencyFlags = 0;
+        // Color attachment
+        dependencies[1].srcSubpass = VK_SUBPASS_EXTERNAL;
+        dependencies[1].dstSubpass = 0;
+        dependencies[1].srcStageMask = vk::PipelineStageFlagBits::eColorAttachmentOutput;
+        dependencies[1].dstStageMask = vk::PipelineStageFlagBits::eColorAttachmentOutput;
+        // dependencies[1].srcAccessMask = 0;
+        dependencies[1].dstAccessMask = vk::AccessFlagBits::eColorAttachmentRead | vk::AccessFlagBits::eColorAttachmentWrite;
+        // dependencies[1].dependencyFlags = 0;
+        // dependencies[0].pInputAttachments = VK_NULL_HANDLE;//被着色器读取的附着
+        // dependencies[0].pResolveAttachments =  VK_NULL_HANDLE;//用于多重采样的颜色附着
+        // dependencies[0].pPreserveAttachments = VK_NULL_HANDLE;//保留的附着, 用于在子流程之间传递数据
+        
+        std::array<vk::AttachmentDescription, 3> attachments = {};
+
+        // Multisampled attachment that we render to
+        attachments[0].format = (vk::Format)mSwapchain.image_format;
+        attachments[0].samples = sampleCount;
+        attachments[0].loadOp = vk::AttachmentLoadOp::eClear;
+        attachments[0].storeOp = vk::AttachmentStoreOp::eDontCare;
+        attachments[0].stencilLoadOp = vk::AttachmentLoadOp::eDontCare;
+        attachments[0].stencilStoreOp = vk::AttachmentStoreOp::eDontCare;
+        attachments[0].initialLayout = vk::ImageLayout::eUndefined;
+        attachments[0].finalLayout = vk::ImageLayout::eColorAttachmentOptimal;
+
+        // This is the frame buffer attachment to where the multisampled image
+        // will be resolved to and which will be presented to the swapchain
+        attachments[1].format = (vk::Format)mSwapchain.image_format;
+        attachments[1].samples = vk::SampleCountFlagBits::e1;
+        attachments[1].loadOp = vk::AttachmentLoadOp::eDontCare;
+        attachments[1].storeOp = vk::AttachmentStoreOp::eStore;
+        attachments[1].stencilLoadOp = vk::AttachmentLoadOp::eDontCare;
+        attachments[1].stencilStoreOp = vk::AttachmentStoreOp::eDontCare;
+        attachments[1].initialLayout = vk::ImageLayout::eUndefined;
+        attachments[1].finalLayout = vk::ImageLayout::ePresentSrcKHR;
+
+        // Multisampled depth attachment we render to
+        attachments[2].format = DEPTH_FORMAT;
+        attachments[2].samples = sampleCount;
+        attachments[2].loadOp = vk::AttachmentLoadOp::eClear;
+        attachments[2].storeOp = vk::AttachmentStoreOp::eDontCare;
+        attachments[2].stencilLoadOp = vk::AttachmentLoadOp::eDontCare;
+        attachments[2].stencilStoreOp = vk::AttachmentStoreOp::eDontCare;
+        attachments[2].initialLayout = vk::ImageLayout::eUndefined;
+        attachments[2].finalLayout = vk::ImageLayout::eDepthStencilAttachmentOptimal;
+        
+        vk::RenderPassCreateInfo info = {};
+        info.sType = vk::StructureType::eRenderPassCreateInfo;
+        info.subpassCount = 1;
+        info.pSubpasses = &subpass;
+        info.pAttachments = attachments.data();
+        info.attachmentCount = attachments.size();
+        info.pDependencies = dependencies.data();
+        info.dependencyCount = dependencies.size();
+        renderPass = device.createRenderPass(info);
     }
-    void Renderer::DynamicRendering(vk::Device device, const Queue &vulkanQueue, void (*recordCommand)(vk::CommandBuffer, vulkan::Image &, vulkan::Image &), void (*recreateSwapchain)(void *userData), void *userData){
-        VK_CHECK_LOG(device.waitForFences(synchronize[currentFrame].fences, VK_TRUE, UINT64_MAX));
-        device.resetFences(synchronize[currentFrame].fences);
-        if(threadCount > 0){
-            std::vector<std::thread>thread(threadCount);
-            for (uint32_t i = 0; i < threadCount; ++i){
-                thread[i] = std::move(std::move(std::thread(threadFun, secondaryCommandBuffers[currentFrame][i], i)));
-            }
-            for (uint32_t i = 0; i < threadCount; ++i){
-                thread[i].join();//不应该让主线程空闲
-            }
-        }
-        uint32_t imageIndex;
-        vk::Result result = device.acquireNextImageKHR(swapchain, UINT64_MAX, synchronize[currentFrame].imageAcquired, VK_NULL_HANDLE, &imageIndex);
-        if (recreateSwapchain && (result == vk::Result::eErrorOutOfDateKHR || result == vk::Result::eSuboptimalKHR)){
-            spdlog::info("in function {}:Recreating swapchain", __FUNCTION__);
-            recreateSwapchain(userData);
-            for (auto&it:synchronize){
-                it.Destroy(device);
-                it.Create(device);
-            }
-            currentFrame = 0;
-            return;
-        }
-        else if(result != vk::Result::eSuccess){
-            VK_CHECK_LOG(result);
-        }
-        recordCommand(commandBuffers[currentFrame], swapchain.GetImage(imageIndex), depthStencil);
-        Submit(commandBuffers[currentFrame], vulkanQueue.graphics, synchronize[currentFrame].imageAcquired, synchronize[currentFrame].renderComplete, synchronize[currentFrame].fences);
-        result = Present(imageIndex, vulkanQueue.present, synchronize[currentFrame].renderComplete);
-        if (recreateSwapchain && (result == vk::Result::eErrorOutOfDateKHR || result == vk::Result::eSuboptimalKHR)) {
-            spdlog::info("in function {}:Swapchain recreated", __FUNCTION__);
-            recreateSwapchain(userData);
-            return;
-        }
-        else if(vk::Result::eSuccess != result){
-            VK_CHECK_LOG(result);
-        }
-        currentFrame = (currentFrame + 1) % swapchain.GetImageSize();
+    void Renderer::Rendering(vk::Device device, const Queue &vulkanQueue, void (*recordCommand)(vk::CommandBuffer, vulkan::Image&, vulkan::Image&, vulkan::Image &), void (*recreateSwapchain)(void *userData), void *userData){
+        executeFrame(device, vulkanQueue,
+            [&](vk::CommandBuffer cmd, uint32_t imageIndex) {
+                recordCommand(cmd, swapchainImages[imageIndex], multiSampled, depthStencil);
+            },
+            recreateSwapchain, userData);
     }
     void Renderer::Render(vk::Device device, const Queue &vulkanQueue, void (*recordCommand)(vk::CommandBuffer, vk::Framebuffer, vk::RenderPass), void (*recreateSwapchain)(void *userData), void *userData){
-        VK_CHECK_LOG(device.waitForFences(synchronize[currentFrame].fences, VK_TRUE, UINT64_MAX));
-        device.resetFences(synchronize[currentFrame].fences);
-        if(threadCount > 0){
-            std::vector<std::thread>thread(threadCount);
-            for (uint32_t i = 0; i < threadCount; ++i){
-                thread[i] = std::move(std::move(std::thread(threadFun, secondaryCommandBuffers[currentFrame][i], i)));
-            }
-            for (uint32_t i = 0; i < threadCount; ++i){
-                thread[i].join();//不应该让主线程空闲
-            }
-        }
-        uint32_t imageIndex;
-        vk::Result result = device.acquireNextImageKHR(swapchain, UINT64_MAX, synchronize[currentFrame].imageAcquired, VK_NULL_HANDLE, &imageIndex);
-        if (recreateSwapchain && (result == vk::Result::eErrorOutOfDateKHR || result == vk::Result::eSuboptimalKHR)){
-            spdlog::info("in function {}:Swapchain recreated", __FUNCTION__);
-            recreateSwapchain(userData);
-            for (auto&it:synchronize){
-                it.Destroy(device);
-                it.Create(device);
-            }
-            currentFrame = 0;
-            return;
-        }
-        else if(result != vk::Result::eSuccess){
-            VK_CHECK_LOG(result);
-        }
-        recordCommand(commandBuffers[currentFrame], framebuffers[currentFrame], renderPass);
-        Submit(commandBuffers[currentFrame], vulkanQueue.graphics, synchronize[currentFrame].imageAcquired, synchronize[currentFrame].renderComplete, synchronize[currentFrame].fences);
-        result = Present(imageIndex, vulkanQueue.present, synchronize[currentFrame].renderComplete);
-        if (recreateSwapchain && (result == vk::Result::eErrorOutOfDateKHR || result == vk::Result::eSuboptimalKHR)) {
-            spdlog::info("in function {}:Swapchain recreated", __FUNCTION__);
-            recreateSwapchain(userData);
-            return;
-        }
-        else if(vk::Result::eSuccess != result){
-            VK_CHECK_LOG(result);
-        }
-        currentFrame = (currentFrame + 1) % swapchain.GetImageSize();
+        executeFrame(device, vulkanQueue,
+            [&](vk::CommandBuffer cmd, uint32_t /*imageIndex*/) {
+                recordCommand(cmd, framebuffers[currentFrame], renderPass);
+            },
+            recreateSwapchain, userData);
     }
-    void Renderer::Submit(const vk::CommandBuffer&commandbuffers, vk::Queue graphics, const vk::Semaphore&imageAcquired, const vk::Semaphore&renderComplete, const vk::Fence&fence){
-        vk::SubmitInfo submitInfo = {};
-        vk::PipelineStageFlags waitStages[] = { vk::PipelineStageFlagBits::eColorAttachmentOutput };
-        submitInfo.sType = vk::StructureType::eSubmitInfo;
-        submitInfo.commandBufferCount = 1;
-        submitInfo.pCommandBuffers = &commandbuffers;
-        submitInfo.waitSemaphoreCount = 1;
-        submitInfo.pWaitSemaphores = &imageAcquired;
-        submitInfo.signalSemaphoreCount = 1;
-        submitInfo.pSignalSemaphores = &renderComplete;
-        submitInfo.pWaitDstStageMask = waitStages;
-        graphics.submit(submitInfo, fence);
+    bool Renderer::RecreateSwapchain(const vkb::Device&device, vma::Allocator allocator, const vk::Extent2D&windowSzie){
+        //想不调用vkDeviceWaitIdle重建交换链也行, 在重新创建交换链时, VkSwapchainCreateInfoKHR的结构体中oldSwapChain设置为原来的交换链
+        auto ret = vkb::SwapchainBuilder{ device }
+            .set_old_swapchain(mSwapchain)
+            .set_desired_extent(windowSzie.width, windowSzie.height)
+            .build();
+        if (!ret) {
+            mSwapchain.swapchain = VK_NULL_HANDLE;
+            return false;
+        }
+        vkb::destroy_swapchain(mSwapchain);
+        mSwapchain = ret.value();
+ 
+        CreateDepthImage(device.device, allocator);
+        if(sampleCount > vk::SampleCountFlagBits::e1)CreateMultiSampledImage(device.device, allocator);
+        if(renderPass != VK_NULL_HANDLE){
+            DestroyFrameBuffer(device.device);
+            if(sampleCount > vk::SampleCountFlagBits::e1){
+                CreateFrameBufferForMsaa(device.device);
+            }
+            else{
+                CreateFrameBuffer(device.device);
+            }
+        }
+        return true;
     }
+    void Renderer::Setup(const vkb::Device&device, vma::Allocator allocator, const vk::Extent2D&windowSzie, vk::CommandPool pool){
+        vkb::SwapchainBuilder swapchain_builder{ device };
+        auto swap_ret = swapchain_builder
+            .set_desired_format({VK_FORMAT_B8G8R8A8_SRGB, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR})
+            .set_desired_present_mode(VK_PRESENT_MODE_FIFO_KHR)
+            .set_desired_extent(windowSzie.width, windowSzie.height)
+            .build();
+        mSwapchain = swap_ret.value();
+        CreateDepthImage(device.device, allocator);
+        if(sampleCount > vk::SampleCountFlagBits::e1)CreateMultiSampledImage(device.device, allocator);
+        if(device.physical_device.is_extension_present(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME)){
+            auto images = mSwapchain.get_images().value();
+            auto image_views = mSwapchain.get_image_views().value();
+            swapchainImages.resize(mSwapchain.image_count);
+            for (size_t i = 0; i < mSwapchain.image_count; i++){
+                swapchainImages[i].mipLevels = 1;
+                swapchainImages[i].arrayLayer = 1;
+                swapchainImages[i].image = images[i];
+                swapchainImages[i].view = image_views[i];
+                swapchainImages[i].aspectMask = vk::ImageAspectFlagBits::eColor;
+            }
+        }
+        else{
+            if(sampleCount > vk::SampleCountFlagBits::e1){
+                CreateRenderPassForMsaa(device.device);
+                CreateFrameBufferForMsaa(device.device);
+            }
+            else{
+                CreateRenderPass(device.device);
+                CreateFrameBuffer(device.device);
+            }
+        }
+        CreateSynchronize(device.device);
 
-    void Renderer::Setup(const Device &device, uint32_t width, uint32_t height, const vulkan::Pool&pool){
-        mDevice = &device;
-        CreateSwapchain(width, height);
-        CreateDepthImage();
-        if(!device.IsEnableDynamicRendering()){
-            CreateRenderPass(device);
-            CreateFrameBuffer();
-        }
-        CreateSynchronize(device);
-        commandBuffers = pool.AllocateCommandBuffers(device, swapchain.GetImageSize());
+        vk::Device dev = device.device;
+        commandBuffers = dev.allocateCommandBuffers(vk::CommandBufferAllocateInfo(pool, vk::CommandBufferLevel::ePrimary, mSwapchain.image_count));
     }
-    void Renderer::SetThreadFun(void(*threadFun)(vk::CommandBuffer, uint32_t), uint32_t threadCount)noexcept{
+    void Renderer::SetThreadFun(const vkb::Device&device, void (*threadFun)(vk::CommandBuffer, vk::Format, vk::Format, uint32_t), uint32_t threadCount) noexcept{
         if(threadCount > 0){
-            this->threadFun = threadFun;
             this->threadCount = threadCount;
+            this->RenderingThreadFun = threadFun;
             commandPool.resize(threadCount);
-            secondaryCommandBuffers.resize(swapchain.GetImageSize());
-            vk::Device device = *mDevice;
+            secondaryCommandBuffers.resize(threadCount);
+            vk::Device dev = device.device;
+            const uint32_t queueFamilyIndex = device.get_queue_index(vkb::QueueType::graphics).value();
             for (size_t i = 0; i < threadCount; i++){
-                commandPool[i] = device.createCommandPool(vk::CommandPoolCreateInfo(vk::CommandPoolCreateFlagBits::eTransient | vk::CommandPoolCreateFlagBits::eResetCommandBuffer, mDevice->GetQueueFamiliesIndex(vk::QueueFlagBits::eGraphics)));                
-                // secondaryCommandBuffers[i] = device.allocateCommandBuffers(vk::CommandBufferAllocateInfo(commandPool[i], vk::CommandBufferLevel::eSecondary, swapchain.GetImageSize()));
+                commandPool[i] = dev.createCommandPool(vk::CommandPoolCreateInfo(vk::CommandPoolCreateFlagBits::eTransient | vk::CommandPoolCreateFlagBits::eResetCommandBuffer, queueFamilyIndex));
+                secondaryCommandBuffers[i] = dev.allocateCommandBuffers(vk::CommandBufferAllocateInfo(commandPool[i], vk::CommandBufferLevel::eSecondary, 1))[0];
             }
-            for (size_t i = 0; i < swapchain.GetImageSize(); i++){
-                secondaryCommandBuffers[i].resize(threadCount);
-                for (size_t j = 0; j < threadCount; j++){
-                    secondaryCommandBuffers[i][j] = device.allocateCommandBuffers(vk::CommandBufferAllocateInfo(commandPool[j], vk::CommandBufferLevel::eSecondary, 1))[0];
-                }
+        }
+    }
+    void Renderer::SetThreadFun(const vkb::Device&device, void (*threadFun)(vk::CommandBuffer, vk::Framebuffer, vk::RenderPass, uint32_t), uint32_t threadCount) noexcept{
+        if(threadCount > 0){
+            this->threadCount = threadCount;
+            this->RenderThreadFun = threadFun;
+            commandPool.resize(threadCount);
+            secondaryCommandBuffers.resize(mSwapchain.image_count);
+            vk::Device dev = device.device;
+            const uint32_t queueFamilyIndex = device.get_queue_index(vkb::QueueType::graphics).value();
+            for (size_t i = 0; i < threadCount; i++){
+                commandPool[i] = dev.createCommandPool(vk::CommandPoolCreateInfo(vk::CommandPoolCreateFlagBits::eTransient | vk::CommandPoolCreateFlagBits::eResetCommandBuffer, queueFamilyIndex));
+                secondaryCommandBuffers[i] = dev.allocateCommandBuffers(vk::CommandBufferAllocateInfo(commandPool[i], vk::CommandBufferLevel::eSecondary, 1))[0];
             }
         }
     }
